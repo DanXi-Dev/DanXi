@@ -15,6 +15,10 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'dart:async';
+
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/forum/floor.dart';
@@ -45,7 +49,7 @@ import 'package:dan_xi/widget/libraries/paged_listview.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_linkify/flutter_linkify.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:provider/provider.dart';
 
@@ -185,6 +189,40 @@ class OTHoleWidget extends StatelessWidget {
 
     final chips = generateChipWidgets(context, postElement, null, isPinned);
 
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      final date = DateTime.tryParse(postElement.time_created ?? '')?.toLocal();
+      final time = date == null ? '' : HumanDuration.tryFormat(context, date);
+      final labels = generateTagWidgets(context, postElement, (tag) => smartNavigatorPush(
+        context, '/bbs/discussions', arguments: {'tagFilter': tag}, forcePushOnMainNavigator: true),
+        context.read<SettingsProvider>().useAccessibilityColoring);
+      return Material(
+        color: translucent ? theme.cardColor.withValues(alpha: .86) : Colors.transparent,
+        child: InkWell(
+          onTap: () => smartNavigatorPush(context, '/bbs/postDetail', arguments: {'post': postElement}),
+          child: Padding(padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center,
+                children: [labels, ...chips]),
+              const SizedBox(height: 6),
+              if (isFolded) ExpansionTileX(tilePadding: EdgeInsets.zero,
+                title: Text(S.of(context).folded, style: infoStyle), children: [postContentWidget])
+              else postContentWidget,
+              if (!isFolded && postElement.floors?.last_floor != postElement.floors?.first_floor)
+                _buildCommentView(context, postElement),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(child: Text('#${postElement.hole_id}   $time', style: infoStyle)),
+                Icon(Icons.chat_bubble_outline_rounded, size: 14, color: colors.onSurfaceVariant),
+                const SizedBox(width: 5), Text('${postElement.reply ?? 0}', style: infoStyle),
+              ]),
+              const SizedBox(height: 12), const Divider(),
+            ]),
+          ),
+        ),
+      );
+    }
     return Card(
       color: translucent
           ? Theme.of(context).cardTheme.color?.withValues(alpha: 0.8)
@@ -286,7 +324,7 @@ class OTHoleWidget extends StatelessWidget {
         S.of(context).sticker_tag);
     return InkWell(
         onTap: () async {
-          ProgressFuture dialog = showProgressDialog(
+          ProgressFuture dialog = showDanxiProgressDialog(
               loadingText: S.of(context).loading, context: context);
           try {
             smartNavigatorPush(context, "/bbs/postDetail",
@@ -299,7 +337,20 @@ class OTHoleWidget extends StatelessWidget {
         },
         // Use IntrinsicHeight to make the row stretch to the height of the child with the largest height,
         // so that the ColoredBox below can be stretched to the height of that child.
-        child: IntrinsicHeight(
+        child: PlatformX.isHarmonyOS ? Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(top: 9), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .043),
+            borderRadius: BorderRadius.circular(12)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(S.of(context).latest_reply(postElement.floors!.last_floor!.anonyname ?? '?',
+              HumanDuration.tryFormat(context, DateTime.parse(postElement.floors!.last_floor!.time_created!).toLocal())),
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            const SizedBox(height: 3), LinkifyX(text: lastReplyContent, onOpen: (link) => launchUrlWithNotice(context, link),
+              maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45)),
+          ]),
+        ) : IntrinsicHeight(
             child: Padding(
                 padding: const EdgeInsets.fromLTRB(0, 8, 0, 8),
                 child: Row(
@@ -432,7 +483,7 @@ class OTFloorWidget extends StatelessWidget {
     final cardChild = InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        padding: EdgeInsets.symmetric(vertical: PlatformX.isHarmonyOS ? 16 : 12, horizontal: PlatformX.isHarmonyOS ? 20 : 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -450,7 +501,7 @@ class OTFloorWidget extends StatelessWidget {
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        ColoredBox(
+                        if (!PlatformX.isHarmonyOS) ColoredBox(
                             color: nameColor,
                             child: const SizedBox(width: 2, height: 12)),
                         const SizedBox(),
@@ -510,16 +561,7 @@ class OTFloorWidget extends StatelessWidget {
       ),
     );
 
-    final card = GestureDetector(
-      onLongPress: onLongPress == null ? null : () {
-        HapticFeedbackUtil.medium();
-        onLongPress?.call();
-      },
-      child: Card(
-        color: isInMention && PlatformX.isCupertino(context)
-            ? Theme.of(context).dividerColor.withValues(alpha: 0.05)
-            : getDefaultCardBackgroundColor(context, hasBackgroundImage),
-        child: (foldLongFloor ||
+    final floorBody = (foldLongFloor ||
                 floor.deleted == true ||
                 floor.fold?.isNotEmpty == true)
             ? ExpansionTileX(
@@ -533,8 +575,27 @@ class OTFloorWidget extends StatelessWidget {
                       ),
                 children: [cardChild],
               )
-            : cardChild,
-      ),
+            : cardChild;
+    final theme = Theme.of(context);
+    final card = GestureDetector(
+      onLongPress: onLongPress == null ? null : () {
+        HapticFeedbackUtil.medium();
+        onLongPress?.call();
+      },
+      child: PlatformX.isHarmonyOS
+          ? Material(
+              color: isInMention ? theme.colorScheme.onSurface.withValues(alpha: .05)
+                  : hasBackgroundImage ? theme.cardColor.withValues(alpha: .86) : Colors.transparent,
+              borderRadius: isInMention ? BorderRadius.circular(12) : null,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                floorBody,
+                if (!isInMention) const Divider(indent: 20, endIndent: 20),
+              ]))
+          : Card(
+              color: isInMention && PlatformX.isCupertino(context)
+                  ? theme.dividerColor.withValues(alpha: .05)
+                  : getDefaultCardBackgroundColor(context, hasBackgroundImage),
+              child: floorBody),
     );
 
     // If first floor, we shall include the tags before the card
@@ -631,7 +692,7 @@ class OTFloorMentionWidget extends StatelessWidget {
     BuildContext context,
     OTFloor floor,
   ) async {
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
         loadingText: S.of(context).loading, context: context);
     try {
       OTHole? hole =
@@ -979,57 +1040,104 @@ class OTFloorWidgetBottomBarButton extends StatelessWidget {
 class OTMessageItem extends StatefulWidget {
   final OTMessage message;
 
-  const OTMessageItem({super.key, required this.message});
+  final ValueChanged<OTMessage>? onRead;
+  const OTMessageItem({super.key, required this.message, this.onRead});
 
-  static Future<void> markMessageAsRead(OTMessage message) async {
-    if (message.has_read == true) return;
-    message.has_read = true;
-    await ForumRepository.getInstance().modifyMessage(message);
+  static Future<void> dispatchMessageByCode(
+    BuildContext context,
+    String? code,
+    Map<String, dynamic>? data,
+    int? id,
+    String? description, {
+    OTMessage? item,
+  }) async {
+    if (!PlatformX.isHarmonyOS) {
+      await _openStandardMessage(context, code, data, description);
+      return;
+    }
+    final repo = ForumRepository.getInstance();
+    final message = item ?? OTMessage(id, description, code, null, false, data);
+    final account = repo.provider.userInfo?.user_id;
+    final s = S.of(context);
+    OTFloor? floor;
+    String? reason;
+    switch (code) {
+      case 'report':
+      case 'report_dealt':
+        if (data != null) {
+          final report = OTReport.fromJson(data);
+          floor = report.floor;
+          reason = report.reason;
+        }
+      case 'mention':
+      case 'favorite':
+      case 'modify':
+      case 'reply':
+      case 'subscription':
+        if (data != null) floor = OTFloor.fromJson(data);
+    }
+    Future<dynamic>? view;
+    if (PlatformX.isHarmonyOS &&
+        reason == null &&
+        floor?.hole_id != null &&
+        floor!.hole_id! > 0) {
+      final hole = await repo.loadHoleById(floor.hole_id!);
+      if (!context.mounted ||
+          ModalRoute.isCurrentOf(context) == false ||
+          account != repo.provider.userInfo?.user_id)
+        return;
+      if (hole != null) {
+        view = smartNavigatorPush(
+          context,
+          '/bbs/postDetail',
+          arguments: {'post': hole, if (floor.valid) 'locate': floor},
+        );
+      }
+    }
+    view ??= OTFloorMentionWidget.showFloorDetail(
+      context,
+      floor?.floor_id == null
+          ? OTFloor.special(
+              s.forum_message,
+              description ?? message.message ?? '',
+            )
+          : floor!,
+      reason,
+    );
+    // The destination is on screen while the read receipt is being saved.
+    await Future.wait<void>([
+      view.then<void>((_) {}),
+      if (message.message_id != null && message.has_read != true)
+        repo.markMessageRead(message),
+    ]);
   }
 
-  static void dispatchMessageByCode(BuildContext context, String? code,
-      Map<String, dynamic>? data, int? id, String? description) async {
+  static Future<void> _openStandardMessage(BuildContext context, String? code,
+      Map<String, dynamic>? data, String? description) async {
     try {
+      OTFloor? floor;
+      String? reason;
       switch (code) {
         case 'mention':
         case 'favorite':
         case 'modify':
         case 'reply':
-          // data should be an [OTFloor].
-          final floor = OTFloor.fromJson(data!);
-          if (floor.floor_id == null) return;
-          if (await OTFloorMentionWidget.showFloorDetail(context, floor) ==
-                  true &&
-              id != null) {
-            markMessageAsRead(OTMessage(id, null, null, null, true, null));
-          }
-          break;
+          floor = OTFloor.fromJson(data!);
         case 'report':
         case 'report_dealt':
-          // data should be [OTReport]
           final report = OTReport.fromJson(data!);
-          final floor = report.floor!;
-          if (floor.floor_id == null) return;
-          if (await OTFloorMentionWidget.showFloorDetail(
-                      context, floor, report.reason) ==
-                  true &&
-              id != null) {
-            markMessageAsRead(OTMessage(id, null, null, null, true, null));
-          }
-          break;
+          floor = report.floor;
+          reason = report.reason;
         case 'mail':
-          final floor = OTFloor.special(
-              S.of(context).forum_message, description ?? "null");
-
-          if (await OTFloorMentionWidget.showFloorDetail(context, floor) ==
-                  true &&
-              id != null) {
-            markMessageAsRead(OTMessage(id, null, null, null, true, null));
-          }
-          break;
+          await OTFloorMentionWidget.showFloorDetail(context,
+            OTFloor.special(S.of(context).forum_message, description ?? 'null'));
+          return;
       }
-    } catch (ignored) {
-      // TODO: Support Other Types
+      if (floor?.floor_id != null) {
+        await OTFloorMentionWidget.showFloorDetail(context, floor!, reason);
+      }
+    } catch (_) {
+      // The standard message view supports posts, reports and mail.
     }
   }
 
@@ -1038,40 +1146,82 @@ class OTMessageItem extends StatefulWidget {
 }
 
 class OTMessageItemState extends State<OTMessageItem> {
-  late OTMessage message;
-
-  @override
-  void initState() {
-    super.initState();
-    message = widget.message;
-  }
-
-  @override
-  void didUpdateWidget(OTMessageItem oldWidget) {
-    message = widget.message;
-    super.didUpdateWidget(oldWidget);
+  bool _opening = false;
+  Future<void> _open() async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    final message = widget.message;
+    final wasUnread = message.has_read != true;
+    try {
+      await OTMessageItem.dispatchMessageByCode(
+        context,
+        message.code,
+        message.data,
+        message.message_id,
+        message.description,
+        item: message,
+      );
+      if (mounted && wasUnread && message.has_read == true)
+        widget.onRead?.call(message);
+    } catch (error, stack) {
+      if (mounted) Noticing.showErrorDialog(context, error, trace: stack);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-          leading: PlatformX.isMaterial(context)
-              ? const Icon(Icons.developer_board)
-              : const Icon(CupertinoIcons.info_circle),
-          title: Text(message.message ?? "null",
-              style: (message.has_read == false)
-                  ? TextStyle(color: Theme.of(context).colorScheme.primary)
-                  : null),
-          subtitle: Text(HumanDuration.tryFormat(
-              context, DateTime.tryParse(message.time_created ?? ""))),
-          onTap: () {
-            OTMessageItem.markMessageAsRead(message)
-                .then((value) => setState(() {}));
-            OTMessageItem.dispatchMessageByCode(context, message.code,
-                message.data, message.message_id, message.description);
-          }),
+    final message = widget.message, s = S.of(context);
+    if (!PlatformX.isHarmonyOS) {
+      return Card(child: ListTile(
+        leading: PlatformX.isMaterial(context)
+            ? const Icon(Icons.developer_board)
+            : const Icon(CupertinoIcons.info_circle),
+        title: Text(message.message ?? 'null', style: message.has_read == false
+            ? TextStyle(color: Theme.of(context).colorScheme.primary)
+            : null),
+        subtitle: Text(HumanDuration.tryFormat(context, DateTime.tryParse(message.time_created ?? ''))),
+        onTap: () {
+          if (message.has_read != true) {
+            message.has_read = true;
+            unawaited(ForumRepository.getInstance().modifyMessage(message).then((_) {
+              if (mounted) setState(() {});
+            }));
+          }
+          unawaited(OTMessageItem.dispatchMessageByCode(
+              context, message.code, message.data, message.message_id, message.description));
+        },
+      ));
+    }
+    final unread = message.has_read != true;
+    final tile = ListTile(
+      leading: Badge(
+        isLabelVisible: unread,
+        backgroundColor: Theme.of(context).colorScheme.error,
+        child: const HarmonyGlyph(HarmonySymbols.notifications),
+      ),
+      title: Text(
+        message.message ?? message.description ?? s.forum_message,
+        style: unread ? const TextStyle(fontWeight: FontWeight.w600) : null,
+      ),
+      subtitle: Text(
+        HumanDuration.tryFormat(
+          context,
+          DateTime.tryParse(message.time_created ?? ''),
+        ),
+      ),
+      trailing: _opening
+          ? SizedBox.square(dimension: 18, child: DanxiLoading())
+          : null,
+      onTap: _opening ? null : _open,
     );
+    return Semantics(
+        value: unread ? s.harmony_unread : null,
+        child: Column(
+          children: [tile, const Divider(indent: 56, endIndent: 16)],
+        ),
+      );
   }
 }
 

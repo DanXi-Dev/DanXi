@@ -15,7 +15,6 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:auto_size_text/auto_size_text.dart';
@@ -38,10 +37,19 @@ class ScheduleView extends StatefulWidget {
   final TimeNow today;
   final int showingWeek;
   final OnTapCourseCallback? tapCallback;
+  final bool useHarmonyDesign;
+  final DateTime? weekStart;
 
   const ScheduleView(
-      this.laneEventsList, this.timetableStyle, this.today, this.showingWeek,
-      {super.key, this.tapCallback});
+    this.laneEventsList,
+    this.timetableStyle,
+    this.today,
+    this.showingWeek, {
+    super.key,
+    this.tapCallback,
+    this.useHarmonyDesign = false,
+    this.weekStart,
+  });
 
   @override
   ScheduleViewState createState() => ScheduleViewState();
@@ -53,118 +61,284 @@ class ScheduleViewState extends State<ScheduleView> {
   @override
   Widget build(BuildContext context) {
     Widget table;
+    final harmony = widget.useHarmonyDesign;
+    if (harmony) _maxSlot = 0;
     for (var laneEvent in widget.laneEventsList) {
       for (var event in laneEvent.events) {
-        _maxSlot = max(_maxSlot, event.time.slot);
+        if (!harmony || event.time.slot < TimeTable.kCourseSlotStartTime.length) {
+          _maxSlot = max(_maxSlot, event.time.slot);
+        }
       }
     }
     int cols = widget.laneEventsList.length + 1, rows = _maxSlot + 2;
     table = LayoutGrid(
-      columnSizes: List.filled(cols, 1.fr),
-      rowSizes: List.filled(rows, auto),
+      columnSizes: harmony
+          ? [38.px, ...List.filled(cols - 1, 1.fr)]
+          : List.filled(cols, 1.fr),
+      rowSizes: harmony
+          ? [38.px, ...List.filled(rows - 1, (42.0 * MediaQuery.textScalerOf(context).scale(12) / 12).clamp(42.0, 76.0).px)]
+          : List.filled(rows, auto),
       children: _buildTable(cols, rows),
     );
     return MediaQuery.removePadding(
-        context: context, removeTop: true, child: table);
+      context: context,
+      removeTop: true,
+      child: table,
+    );
   }
 
   List<Widget> _buildTable(int cols, int rows) {
     double ratio = kRatio * (DateTime.daysPerWeek + 1) / cols;
+    final theme = Theme.of(context);
+    final harmony = widget.useHarmonyDesign;
+    final emptyCellColor = harmony
+        ? theme.colorScheme.surfaceContainer.withValues(alpha: 0.55)
+        : theme.hintColor.withValues(alpha: 0.14);
+    Widget fitLabel(Widget child) =>
+        harmony ? FittedBox(fit: BoxFit.scaleDown, child: child) : child;
+    Widget cell(Widget child, int column, int row, {int span = 1}) {
+      final fitted = harmony ? child : child.withRatio(ratio / span);
+      return fitted.withGridPlacement(
+        columnStart: column,
+        rowStart: row,
+        rowSpan: span,
+      );
+    }
 
     List<Widget?> result = List.generate(
-        cols * rows,
-        (index) => Container(
-              margin: const EdgeInsets.all(2),
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                  color: Theme.of(context).hintColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(4)),
-            ).withRatio(ratio).withGridPlacement(
-                rowStart: index ~/ cols, columnStart: index % cols));
+      cols * rows,
+      (index) => cell(
+        Container(
+          margin: EdgeInsets.all(harmony ? 1 : 2),
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            color: emptyCellColor,
+            borderRadius: BorderRadius.circular(harmony ? 8 : 4),
+          ),
+        ),
+        index % cols,
+        index ~/ cols,
+      ),
+    );
 
     // Build corner
-    result[0] = const SizedBox()
-        .withRatio(ratio)
-        .withGridPlacement(columnStart: 0, rowStart: 0);
+    result[0] = cell(const SizedBox(), 0, 0);
 
     // Build time indicator
     for (int slot = 0; slot <= _maxSlot; slot++) {
-      String startTime = DateFormat("HH:mm")
-          .format(TimeTable.kCourseSlotStartTime[slot].toExactTime());
-      String endTime = DateFormat("HH:mm").format(TimeTable
-          .kCourseSlotStartTime[slot]
-          .toExactTime()
-          .add(const Duration(minutes: TimeTable.MINUTES_OF_COURSE)));
-      result[cols * (slot + 1)] = Center(
-          child: Column(
-        children: [
-          Text((slot + 1).toString()),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Text(
-              startTime,
-              style:
-                  TextStyle(fontSize: 10, color: Theme.of(context).hintColor),
-            ),
-          ),
-          Text(
-            endTime,
-            style: TextStyle(fontSize: 10, color: Theme.of(context).hintColor),
-          )
-        ],
-      )).withRatio(ratio).withGridPlacement(columnStart: 0, rowStart: slot + 1);
+      String startTime = DateFormat(
+        "HH:mm",
+      ).format(TimeTable.kCourseSlotStartTime[slot].toExactTime());
+      String endTime = DateFormat("HH:mm").format(
+        TimeTable.kCourseSlotStartTime[slot].toExactTime().add(
+          const Duration(minutes: TimeTable.MINUTES_OF_COURSE),
+        ),
+      );
+      final timeStyle = TextStyle(fontSize: 10, color: theme.hintColor);
+      result[cols * (slot + 1)] = cell(
+        Center(
+          child: fitLabel(Column(
+              mainAxisSize: harmony ? MainAxisSize.min : MainAxisSize.max,
+              children: [
+                Text((slot + 1).toString()),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(startTime, style: timeStyle),
+                ),
+                if (!harmony) Text(endTime, style: timeStyle),
+              ],
+          )),
+        ),
+        0,
+        slot + 1,
+      );
     }
 
     // Build day indicator & courses
     for (int day = 0; day < widget.laneEventsList.length; day++) {
-      int deltaDay = widget.laneEventsList[day].weekday -
+      final weekday = widget.laneEventsList[day].weekday;
+      int deltaDay =
+          weekday -
           widget.today.weekday +
           (widget.showingWeek - widget.today.week) * 7;
-      DateTime date = DateTime.now().add(Duration(days: deltaDay));
-      TextStyle highlightStyle =
-          TextStyle(color: Theme.of(context).colorScheme.secondary);
+      final weekStart = widget.weekStart;
+      final date = harmony && weekStart != null
+          ? DateUtils.addDaysToDate(weekStart, weekday)
+          : DateTime.now().add(Duration(days: deltaDay));
+      final textColor = harmony
+          ? theme.colorScheme.primary
+          : theme.colorScheme.secondary;
+      final highlightStyle = deltaDay == 0 ? TextStyle(color: textColor) : null;
       // Build weekday indicators
-      result[1 + day] = Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            deltaDay == 0
-                ? Text(
-                    widget.laneEventsList[day].day,
-                    style: highlightStyle,
-                  )
-                : Text(
-                    widget.laneEventsList[day].day,
-                  ),
-            deltaDay == 0
-                ? Text(
-                    DateFormat.Md().format(date),
-                    style: highlightStyle,
-                  )
-                : Text(DateFormat.Md().format(date))
-          ],
+      result[1 + day] = cell(
+        Center(
+          child: fitLabel(Column(
+              mainAxisSize: harmony ? MainAxisSize.min : MainAxisSize.max,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(widget.laneEventsList[day].day, style: highlightStyle),
+                Text(DateFormat.Md().format(date), style: highlightStyle),
+              ],
+          )),
         ),
-      ).withRatio(ratio).withGridPlacement(columnStart: day + 1, rowStart: 0);
+        day + 1,
+        0,
+      );
 
-      convertToBlock(widget.laneEventsList[day].events).forEach((element) {
-        result[1 + day + cols * (element.firstSlot + 1)] =
-            _buildScheduleBlock(element)
-                .withRatio(ratio / element.slotSpan)
-                .withGridPlacement(
-                    columnStart: 1 + day,
-                    rowStart: element.firstSlot + 1,
-                    rowSpan: element.slotSpan);
+      final blocks = ScheduleBlock.group(widget.laneEventsList[day].events, validateSlots: harmony);
+      for (final element in blocks) {
+        result[1 + day + cols * (element.firstSlot + 1)] = cell(
+          _buildScheduleBlock(element),
+          day + 1,
+          element.firstSlot + 1,
+          span: element.slotSpan,
+        );
         for (int j = 1; j < element.slotSpan; j++) {
           result[1 + day + cols * (element.firstSlot + 1 + j)] = null;
         }
-      });
+      }
     }
     result.removeWhere((element) => element == null);
     return result.map((e) => e!).toList();
   }
 
-  List<ScheduleBlock> convertToBlock(List<Event> list) {
-    List<ScheduleBlock> result = list.map((e) => ScheduleBlock(e)).toList();
+  Widget _buildScheduleBlock(ScheduleBlock block) {
+    final event = block.event.first;
+    final course = block.event.length > 1
+        ? event.course.copyWith(
+            courseName: '${event.course.courseName ?? ''}${S.current.and_more}',
+          )
+        : event.course;
+    return InkWell(
+      onTap: () => widget.tapCallback?.call(block),
+      child: _buildCourseBody(course, enabled: event.enabled),
+    );
+  }
+
+  Widget _buildCourseBody(Course course, {bool enabled = true}) {
+    if (widget.useHarmonyDesign) {
+      return _buildHarmonyCourseBody(course, enabled);
+    }
+    final TextStyle? textStyle = Theme.of(context).textTheme.labelSmall
+        ?.copyWith(
+          color:
+              Theme.of(context).colorScheme.secondary.computeLuminance() >= 0.5
+              ? Colors.black
+              : Colors.white,
+        );
+    return Container(
+      margin: const EdgeInsets.all(2),
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: enabled
+            ? Theme.of(context).colorScheme.secondary
+            : Theme.of(context).hintColor,
+        borderRadius: BorderRadius.circular(2),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 2),
+          AutoSizeText(
+            course.courseName ?? '',
+            minFontSize: 12,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: textStyle?.copyWith(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          AutoSizeText(
+            course.roomName ?? "",
+            minFontSize: 10,
+            style: textStyle,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHarmonyCourseBody(Course course, bool enabled) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final accent = enabled ? colors.primary : colors.outline;
+    final room = course.roomName?.trim() ?? '';
+    return Container(
+      margin: const EdgeInsets.all(1),
+      padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 3),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          accent.withValues(alpha: enabled ? 0.16 : 0.08),
+          colors.surfaceContainerLow,
+        ),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final showRoom = room.isNotEmpty && constraints.maxHeight >= 50;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: Text(
+                  course.courseName ?? '',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    height: 1.05,
+                  ),
+                  maxLines: showRoom ? ((constraints.maxHeight - 18) / 14).floor().clamp(2, 5) : 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (showRoom)
+                Flexible(
+                  child: Text(
+                    room,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontSize: 10,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+extension WidgetEx on Widget {
+  Widget withRatio(double aspectRatio) =>
+      AspectRatio(aspectRatio: aspectRatio, child: this);
+}
+
+class ScheduleBlock {
+  int slotSpan = 1;
+  late int firstSlot;
+  late List<Event> event;
+
+  ScheduleBlock(Event event) {
+    this.event = [event];
+    firstSlot = event.time.slot;
+  }
+
+  DateTime startOn(DateTime date) =>
+      TimeTable.kCourseSlotStartTime[firstSlot].toExactTime(date);
+
+  DateTime endOn(DateTime date) => TimeTable
+      .kCourseSlotStartTime[firstSlot + slotSpan - 1]
+      .toExactTime(date)
+      .add(const Duration(minutes: TimeTable.MINUTES_OF_COURSE));
+
+  static List<ScheduleBlock> group(List<Event> list, {bool validateSlots = true}) {
+    final validSlots = TimeTable.kCourseSlotStartTime.length;
+    final result = list
+        .where((event) => !validateSlots || (event.time.slot >= 0 && event.time.slot < validSlots))
+        .map(ScheduleBlock.new)
+        .toList();
     bool flag = true;
 
     bool isSameCourse(Course a, Course b) {
@@ -183,14 +357,18 @@ class ScheduleViewState extends State<ScheduleView> {
             int endSlot = startSlot + element.slotSpan;
 
             return isSameCourse(
-                    element.event.first.course, result[i].event.first.course) &&
+                  element.event.first.course,
+                  result[i].event.first.course,
+                ) &&
                 ((result[i].firstSlot + result[i].slotSpan == startSlot) ||
                     (result[i].firstSlot == endSlot));
           });
           flag = true;
           ScheduleBlock thisBlock = result.removeAt(i);
-          neighboringBlock.firstSlot =
-              min(thisBlock.firstSlot, neighboringBlock.firstSlot);
+          neighboringBlock.firstSlot = min(
+            thisBlock.firstSlot,
+            neighboringBlock.firstSlot,
+          );
           neighboringBlock.slotSpan += thisBlock.slotSpan;
         } catch (e) {
           ++i;
@@ -203,8 +381,9 @@ class ScheduleViewState extends State<ScheduleView> {
       flag = false;
       for (int i = 0; i < result.length;) {
         try {
-          ScheduleBlock overlapBlock =
-              result.sublist(i + 1).firstWhere((element) {
+          ScheduleBlock overlapBlock = result.sublist(i + 1).firstWhere((
+            element,
+          ) {
             return element.slotSpan == result[i].slotSpan &&
                 element.firstSlot == result[i].firstSlot;
           });
@@ -226,86 +405,13 @@ class ScheduleViewState extends State<ScheduleView> {
         continue;
       }
 
-      Event firstEnabledCourse =
-          block.event.firstWhere((element) => element.enabled);
+      Event firstEnabledCourse = block.event.firstWhere(
+        (element) => element.enabled,
+      );
       block.event.remove(firstEnabledCourse);
       block.event.insert(0, firstEnabledCourse);
     }
     return result;
-  }
-
-  Widget _buildScheduleBlock(ScheduleBlock block) {
-    Widget body;
-    if (block.event.length > 1) {
-      Course copiedCourse =
-          Course.fromJson(jsonDecode(jsonEncode(block.event.first.course)));
-      copiedCourse.courseName = copiedCourse.courseName! + S.current.and_more;
-      body = _buildCourseBody(copiedCourse, enabled: block.event.first.enabled);
-    } else {
-      body = _buildCourseBody(block.event.first.course,
-          enabled: block.event.first.enabled);
-    }
-    return InkWell(
-      onTap: () => widget.tapCallback?.call(block),
-      child: body,
-    );
-  }
-
-  Widget _buildCourseBody(Course course, {bool enabled = true}) {
-    final TextStyle? textStyle = Theme.of(context)
-        .textTheme
-        .labelSmall
-        ?.copyWith(
-            color: Theme.of(context).colorScheme.secondary.computeLuminance() >=
-                    0.5
-                ? Colors.black
-                : Colors.white);
-    return Container(
-      margin: const EdgeInsets.all(2),
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-          color: enabled
-              ? Theme.of(context).colorScheme.secondary
-              : Theme.of(context).hintColor,
-          borderRadius: BorderRadius.circular(2)),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(
-            height: 2,
-          ),
-          AutoSizeText(course.courseName!,
-              minFontSize: 12,
-              maxLines: 4,
-              overflow: TextOverflow.ellipsis,
-              style: textStyle?.copyWith(fontWeight: FontWeight.bold)),
-          const SizedBox(
-            height: 4,
-          ),
-          AutoSizeText(course.roomName ?? "",
-              minFontSize: 10, style: textStyle),
-        ],
-      ),
-    );
-  }
-}
-
-extension WidgetEx on Widget {
-  Widget withRatio(double aspectRatio) => AspectRatio(
-        aspectRatio: aspectRatio,
-        child: this,
-      );
-}
-
-class ScheduleBlock {
-  int slotSpan = 1;
-  late int firstSlot;
-  late List<Event> event;
-
-  ScheduleBlock(Event event) {
-    this.event = [event];
-    firstSlot = event.time.slot;
   }
 }
 

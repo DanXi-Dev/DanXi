@@ -15,10 +15,15 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:dan_xi/common/constant.dart';
+import 'package:dan_xi/model/campus_meter_reading.dart';
+import 'package:dan_xi/provider/settings_provider.dart';
+import 'package:dan_xi/provider/state_provider.dart';
+
 import 'package:dan_xi/feature/base_feature.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/repository/fdu/data_center_repository.dart';
@@ -31,7 +36,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -64,13 +69,26 @@ part 'dorm_electricity_feature.g.dart';
 class DormElectricityFeature extends Feature {
   /// The data instance. See `lib/repository/fdu/dorm_repository.dart`.
   ElectricityItem? _electricity;
+  CampusMeterReading? reading;
+  @override
+  void initFeature() {
+    if (PlatformX.isHarmonyOS) {
+      reading ??= CampusMeterReading.read(SettingsProvider.getInstance().preferences, CampusMeter.power, StateProvider.personInfo.value?.id);
+    }
+  }
+  ElectricityItem? get electricity => _electricity;
 
   Future<void> _loadData() async {
     status = const ConnectionConnecting();
+    final owner = StateProvider.personInfo.value?.id;
     try {
       // Await the repository to load data.
       _electricity =
           await FudanDormRepository.getInstance().loadElectricityInfo();
+      if (PlatformX.isHarmonyOS && num.tryParse(_electricity!.available) != null) {
+        reading = CampusMeterReading(_electricity!.available, DateTime.tryParse(_electricity!.updateTime) ?? DateTime.now());
+        await reading!.save(SettingsProvider.getInstance().preferences, CampusMeter.power, owner);
+      }
       status = const ConnectionDone();
     } catch (error, stackTrace) {
       status = ConnectionFailed(error, stackTrace);
@@ -90,8 +108,7 @@ class DormElectricityFeature extends Feature {
   @override
   void buildFeature([Map<String, dynamic>? arguments]) {
     if (status is ConnectionNone) {
-      _electricity = null;
-      _loadData();
+      loadRequest = _loadData();
     }
   }
 
@@ -262,7 +279,7 @@ class DormElectricityModalSheet extends HookConsumerWidget {
             stackTrace: stackTrace,
             onTap: () => ref.invalidate(electricityHistoryProvider(0, 30)));
       case _:
-        chart = Center(child: PlatformCircularProgressIndicator());
+        chart = Center(child: DanxiLoading());
     }
 
     var detailText =

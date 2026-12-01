@@ -18,8 +18,16 @@
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/feature/base_feature.dart';
 import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/platform/harmony/harmony_campus_services.dart';
+import 'package:dan_xi/feature/bus_feature.dart';
+import 'package:dan_xi/feature/fudan_library_crowdedness_feature.dart';
+import 'package:dan_xi/feature/dining_hall_crowdedness_feature.dart';
+import 'package:dan_xi/provider/settings_provider.dart';
+import 'package:dan_xi/platform/harmony/harmony_campus_board.dart';
+import 'package:provider/provider.dart';
 import 'package:dan_xi/util/haptic_feedback_util.dart';
 import 'package:dan_xi/util/noticing.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:flutter/material.dart';
 
@@ -45,7 +53,10 @@ class FeatureListItemState extends State<FeatureListItem>
   @override
   void didUpdateWidget(covariant FeatureListItem oldWidget) {
     super.didUpdateWidget(oldWidget);
-    loadWidget = !widget.feature.loadOnTap;
+    if (!identical(oldWidget.feature, widget.feature)) {
+      widget.feature.initFeature();
+      loadWidget = !widget.feature.loadOnTap;
+    }
   }
 
   /// Handle long press event by showing error dialog if the feature is in error status
@@ -62,12 +73,28 @@ class FeatureListItemState extends State<FeatureListItem>
 
   @override
   Widget build(BuildContext context) {
-    if (loadWidget) {
-      widget.feature
-        ..context = context
-        ..container = this
-        ..buildFeature(widget.arguments);
+    final feature = widget.feature
+      ..context = context
+      ..container = this;
+    if (PlatformX.isHarmonyOS) {
+      if (feature is BusFeature) CampusClock.of(context);
+      if (feature is DiningHallCrowdednessFeature) context.select<SettingsProvider, Campus>((p) => p.campus);
+      feature.buildFeature(widget.arguments);
+      feature.onEvent(FeatureEvent.CREATE);
+      return CampusFeatureCard(
+        feature: feature,
+        onTap: () {
+          if (feature.status is ConnectionConnecting &&
+              feature is! FudanLibraryCrowdednessFeature)
+            return;
+          HapticFeedbackUtil.light();
+          feature.onTap();
+        },
+      );
+    }
 
+    if (loadWidget) {
+      feature.buildFeature(widget.arguments);
       List<String?> summary = [];
       summary.add(widget.feature.subTitle ?? "");
       if (widget.feature.tertiaryTitle != null) {
@@ -77,7 +104,7 @@ class FeatureListItemState extends State<FeatureListItem>
       final tile = ListTile(
         trailing: widget.feature.trailing,
         isThreeLine: widget.feature.tertiaryTitle != null,
-        leading: widget.feature.icon,
+        leading: feature.icon,
         title: Text(
           widget.feature.mainTitle!,
           maxLines: 1,
@@ -93,13 +120,9 @@ class FeatureListItemState extends State<FeatureListItem>
       widget.feature.onEvent(FeatureEvent.CREATE);
       return tile;
     } else {
-      widget.feature
-        ..context = context
-        ..container = this;
-
       return ListTile(
         isThreeLine: widget.feature.tertiaryTitle != null,
-        leading: widget.feature.icon,
+        leading: feature.icon,
         title: Text(
           widget.feature.mainTitle!,
           maxLines: 1,

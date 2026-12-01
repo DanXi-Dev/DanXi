@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:beautiful_soup_dart/beautiful_soup.dart';
 import 'package:dan_xi/model/person.dart';
+import 'package:dan_xi/platform/harmony/harmony_fudan_cookies.dart';
 import 'package:dan_xi/provider/state_provider.dart';
 import 'package:dan_xi/repository/cookie/independent_cookie_jar.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/repository/cookie/persistent_cookie_jar.dart';
 import 'package:dan_xi/util/condition_variable.dart';
 import 'package:dan_xi/util/io/cookie_manager_fix.dart';
@@ -103,11 +105,11 @@ class FudanSession {
     client.interceptors.add(UserAgentInterceptor(important: false));
     // 3. Cookie management for session persistence
     client.interceptors.add(TolerantCookieManager(cookieJar,
-        sessionCookies: sessionCookies));
+        sessionCookies: sessionCookies, copyRedirectCookies: !HarmonyPlatform.isSupported));
     // 4. Dio Logger for debugging
     client.interceptors.add(DioLogInterceptor());
     // 5. Custom redirect handling (must be last)
-    client.interceptors.add(RedirectInterceptor(() => client));
+    client.interceptors.add(FudanAuthenticationAPIV2.redirects(client));
     return client;
   }
 
@@ -218,14 +220,17 @@ class FudanSession {
                   personInfo, effectiveServiceUrl, effectiveLoginMethod);
             } on EnhancedAuthenticationRequiredException catch (e) {
               // Enhanced authentication (2FA) is required.
-              final existing = _enhancedAuthCompleter;
+              final existing = _enhancedAuthentication?.completion;
               if (existing != null && !existing.isCompleted) {
                 // A 2FA flow is already in progress; wait for it.
                 await existing.future;
               } else {
                 // Start a new 2FA flow.
                 final completer = Completer<void>();
-                _enhancedAuthCompleter = completer;
+                _enhancedAuthentication = (
+                  completion: completer,
+                  user: HarmonyPlatform.isSupported ? personInfo : null,
+                );
                 e.fire(); // Notify the UI layer via EventBus.
                 await completer.future;
               }
@@ -298,27 +303,31 @@ class FudanSession {
     }
   }
 
-  /// The [Completer] for the currently active 2FA flow, if any.
+  /// The completion and account for the currently active 2FA flow.
   ///
   /// Created by the login logic when enhanced authentication is first required,
   /// and completed by the UI layer (via [complete2FA] or [fail2FA]) once the
   /// user finishes or cancels the WebView-based authentication.
-  static Completer<void>? _enhancedAuthCompleter;
+  static ({Completer<void> completion, PersonInfo? user})?
+      _enhancedAuthentication;
+
+  static PersonInfo? get enhancedAuthenticationUser =>
+      _enhancedAuthentication?.user;
 
   /// Called by the UI layer when the user completes 2FA successfully.
   static void complete2FA() {
-    final c = _enhancedAuthCompleter;
+    final c = _enhancedAuthentication?.completion;
+    _enhancedAuthentication = null;
     if (c != null && !c.isCompleted) c.complete();
-    _enhancedAuthCompleter = null;
   }
 
   /// Called by the UI layer when 2FA fails or is cancelled by the user.
   static void fail2FA(dynamic error, StackTrace stackTrace) {
-    final c = _enhancedAuthCompleter;
+    final c = _enhancedAuthentication?.completion;
+    _enhancedAuthentication = null;
     if (c != null && !c.isCompleted) {
       c.completeError(error, stackTrace);
     }
-    _enhancedAuthCompleter = null;
   }
 
   /// Import [cookies] from an external source (e.g. InAppWebView) into the
@@ -333,12 +342,16 @@ class FudanSession {
     fail2FA(StateError('Fudan session cleared'), StackTrace.current);
     // Close the dio client
     _dio?.close(force: true);
-    // Clear cookies
-    await _sessionCookies.clear();
+    final harmony = HarmonyPlatform.isSupported;
+    if (!harmony) await _sessionCookies.clear();
     // Clear the Dio instance to reset interceptors
     _dio = null;
     // Rebuild auth queues to flush all previous requests
     _authenticationQueues = _createAuthenticationQueues();
+    if (harmony) {
+      await _sessionCookies.clear();
+      await HarmonyPlatform.clearWebCookies();
+    }
   }
 
   /// Initialize the session by creating a [PersistentCookieJar] backed by
@@ -348,9 +361,10 @@ class FudanSession {
   /// [SettingsProvider.init]) and before any access to [dio].
   static Future<void> initSession() async {
     XSharedPreferences prefs = await XSharedPreferences.getInstance();
-    _sessionCookieJar = PersistentCookieJar(prefs);
+    final harmony = HarmonyPlatform.isSupported;
+    _sessionCookieJar = harmony ? HarmonyFudanCookieJar(prefs) : PersistentCookieJar(prefs);
     _sessionCookieJar.restore();
-    _sessionCookies = SessionCookieCoordinator(_sessionCookieJar);
+    _sessionCookies = SessionCookieCoordinator(_sessionCookieJar, isolateSessions: harmony);
   }
 
   /// Force the cookie jar to persist any pending changes immediately.
@@ -364,6 +378,32 @@ class FudanSession {
 
 class FudanAuthenticationAPIV2 {
   static final String idHost = 'id.fudan.edu.cn';
+  static const _browserEntryKey = 'fudanBrowserEntry';
+
+  static RedirectInterceptor redirects(Dio client) {
+    if (!HarmonyPlatform.isSupported) return RedirectInterceptor(() => client);
+    return RedirectInterceptor(
+    () => client,
+    onRedirect: (response, _) {
+      final request = response.requestOptions;
+      final uri = request.uri;
+      // Replaying the IdP entry creates a new browser session. The /ac/
+      // fragment at the end of the chain belongs to the original client.
+      if (request.method == 'GET' &&
+          uri.scheme == 'https' &&
+          uri.host == idHost &&
+          uri.port == 443 &&
+          uri.userInfo.isEmpty &&
+          !uri.hasFragment &&
+          (uri.path == '/authserver/login' ||
+              uri.path == '/idp/authCenter/authenticate') &&
+          uri.queryParameters.containsKey('service')) {
+        request.extra.putIfAbsent(_browserEntryKey, () => uri);
+      }
+      return true;
+    },
+    );
+  }
 
   /// Error patterns from ID.
   static const String CAPTCHA_CODE_NEEDED = "请输入验证码";
@@ -425,11 +465,35 @@ class FudanAuthenticationAPIV2 {
     } catch (_) {}
 
     // If not authenticated, we need to login
-    final params = await _getAuthParams(dio, redirectedUrl, serviceUrl);
-    final publicKey = await _getPublicKey(dio);
-    final loginToken = await _login(
-        dio, params, publicKey, info.id!, info.password!,
-        redirectedUrl, serviceUrl.host);
+    final String loginToken;
+    try {
+      final params = await _getAuthParams(dio, redirectedUrl, serviceUrl);
+      final publicKey = await _getPublicKey(dio);
+      loginToken = await _login(
+          dio, params, publicKey, info.id!, info.password!,
+          redirectedUrl, serviceUrl.host);
+    } on EnhancedAuthenticationRequiredException catch (error) {
+      if (HarmonyPlatform.isSupported) {
+        final entry = firstResponse.requestOptions.extra[_browserEntryKey] as Uri?;
+        final service = Uri.tryParse(entry?.queryParameters['service'] ?? '');
+        final isSameService = service != null &&
+            service.scheme == 'https' &&
+            service.host == serviceUrl.host &&
+            service.port == serviceUrl.port &&
+            service.userInfo.isEmpty;
+        final isGet = (serviceRequestMethod ?? 'GET').toUpperCase() == 'GET';
+        throw EnhancedAuthenticationRequiredException(
+          error.loginUrl,
+          error.targetHost,
+          browserEntry: isSameService
+              ? entry
+              : isGet && serviceUrl.scheme == 'https'
+              ? serviceUrl
+              : null,
+        );
+      }
+      rethrow;
+    }
     final document = await _postToken(dio, loginToken);
     final targetUrl = _retrieveUrlWithTicket(document);
 
@@ -724,7 +788,14 @@ class EnhancedAuthenticationRequiredException
   /// browser, cookies are extracted once the browser reaches this host.
   final String targetHost;
 
-  EnhancedAuthenticationRequiredException(this.loginUrl, this.targetHost);
+  /// The entry that establishes a fresh session for this service in the WebView.
+  final Uri? browserEntry;
+
+  EnhancedAuthenticationRequiredException(
+    this.loginUrl,
+    this.targetHost, {
+    this.browserEntry,
+  });
 }
 
 class CredentialsInvalidException implements AuthenticationV1FailedException {}

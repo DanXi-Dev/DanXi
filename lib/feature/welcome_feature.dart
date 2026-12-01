@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'dart:math';
 
 import 'package:dan_xi/common/constant.dart';
@@ -28,13 +29,13 @@ import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/libraries/scale_transform.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 class WelcomeFeature extends Feature {
   /// A list of card details.
   ///
   /// We only use them to determine whether the user has entry permission to the campus.
   List<CardDetailInfo>? _cardInfos;
+  String? get entryStatus => _cardInfos?.map((card) => card.permission.trim()).where((p) => p.isNotEmpty).toSet().join(" / ");
 
   Future<void> _loadCardStatus() async {
     status = const ConnectionConnecting();
@@ -89,7 +90,7 @@ class WelcomeFeature extends Feature {
 
   @override
   Widget? get customSubtitle {
-    if (PlatformX.isDebugMode(context)) {
+    if (!PlatformX.isHarmonyOS && PlatformX.isDebugMode(context)) {
       return const Text(
         "Welcome, developer. [Debug Mode Enabled]",
         style: TextStyle(color: Colors.red),
@@ -110,7 +111,7 @@ class WelcomeFeature extends Feature {
         );
         break;
       case ConnectionConnecting():
-        status = PlatformCircularProgressIndicator();
+        status = DanxiLoading();
         if (PlatformX.isMaterial(context!)) {
           status = SizedBox(
               width: 24,
@@ -153,30 +154,21 @@ class WelcomeFeature extends Feature {
               textScaler: TextScaler.linear(0.8))
         ],
       ),
-      onTap: () {
-        switch (this.status) {
-          case ConnectionNone():
-            _loadCardStatus().catchError((error, stackTrace) {
-              this.status = ConnectionFailed(error, stackTrace);
-              notifyUpdate();
-            });
-            break;
-          case ConnectionConnecting():
-            break;
-          case ConnectionDone():
-            Noticing.showModalNotice(context!,
-                title: S.of(context!).entry_permission,
-                message: _cardInfos!.isEmpty
-                    ? S.of(context!).no_data
-                    : _cardInfos!.map((e) => e.permission).join("\n"));
-            break;
-          case ConnectionFailed():
-          case ConnectionFatalError():
-            this.status = const ConnectionNone();
-            notifyUpdate();
-            break;
-        }
-      },
+      onTap: checkPermission,
     );
+  }
+
+  void checkPermission() {
+    if (status is ConnectionConnecting) return;
+    if (status is ConnectionDone) {
+      Noticing.showModalNotice(context!, title: S.of(context!).entry_permission,
+        message: entryStatus?.isNotEmpty == true ? entryStatus! : S.of(context!).no_data);
+      return;
+    }
+    _loadCardStatus().catchError((error, stackTrace) {
+      status = ConnectionFailed(error, stackTrace);
+      notifyUpdate();
+    });
+    notifyUpdate();
   }
 }

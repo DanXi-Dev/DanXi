@@ -15,6 +15,12 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_scroll.dart';
+import 'package:dan_xi/platform/harmony/harmony_course_editor.dart';
+import 'package:dan_xi/platform/harmony/harmony_sheet.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -27,6 +33,10 @@ import 'package:dan_xi/model/person.dart';
 import 'package:dan_xi/model/time_table.dart';
 import 'package:dan_xi/page/home_page.dart';
 import 'package:dan_xi/page/platform_subpage.dart';
+import 'package:dan_xi/platform/harmony/harmony_timetable.dart';
+import 'package:dan_xi/platform/harmony/harmony_timetable_repository.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
+import 'package:dan_xi/platform/harmony/timetable_widget_data.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
 import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
@@ -44,12 +54,11 @@ import 'package:dan_xi/widget/dialogs/manually_add_course_dialog.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
-import 'package:dan_xi/widget/time_table/day_events.dart';
 import 'package:dan_xi/widget/time_table/schedule_view.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:intl/intl.dart';
 import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
@@ -103,7 +112,7 @@ class TimetableSubPage extends PlatformSubpage<TimetableSubPage> {
 
   @override
   Create<List<AppBarButtonItem>> get leading => (cxt) => [
-        if (checkGroup(kSemesterSelectionCompatibleUserGroup))
+        if (!PlatformX.isHarmonyOS && checkGroup(kSemesterSelectionCompatibleUserGroup))
           AppBarButtonItem(
               S.of(cxt).select_semester,
               SemesterSelectionButton(
@@ -145,6 +154,14 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
 
   /// The time table it fetched.
   TimeTable? _table;
+  TimeTable? _startupTable;
+  SemesterInfo? _requestedSemester;
+  (String?, String?)? _visibleTimetableSettings;
+
+  (String?, String?) get _currentTimetableSettings {
+    final settings = SettingsProvider.getInstance();
+    return (settings.timetableSemester, settings.thisSemesterStartDate);
+  }
 
   ///The week it's showing on the time table.
   TimeNow? _showingTime;
@@ -157,8 +174,8 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
 
   List<int> courseAvailableList = [];
 
-  final GlobalKey<RefreshIndicatorState> indicatorKey =
-      GlobalKey<RefreshIndicatorState>();
+  final GlobalKey<DanxiRefreshState> indicatorKey =
+      GlobalKey<DanxiRefreshState>();
 
   List<Course> getCourseList() {
     return SettingsProvider.getInstance().manualAddedCourses;
@@ -169,39 +186,73 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
   /// Note: in this method, when forceLoadFromRemote = false (i.e. called from [initState]),
   /// [context] is NOT available. DO NOT use [context] in that case.
   /// For example, instead of using [S.of(context)], use [S.current].
-  void _setContent() {
+  void _setContent({bool restoring = false}) {
     newCourses = getCourseList();
-    if (checkGroup(kCompatibleUserGroup)) {
-      if (StateProvider.personInfo.value!.group ==
-          UserGroup.FUDAN_UNDERGRADUATE_STUDENT) {
-        _contentFuture = LazyFuture.pack(Retrier.runAsyncWithRetry(() =>
-            TimeTableRepository.getInstance().loadTimeTable(
-                SettingsProvider.getInstance().timetableSemester,
-                SettingsProvider.getInstance().thisSemesterStartDate,
-                forceLoadFromRemote: forceLoadFromRemote)));
-      } else if (forceLoadFromRemote) {
-        _contentFuture = LazyFuture.pack(
-            PostgraduateTimetableRepository.getInstance().loadTimeTable(
-                StateProvider.personInfo.value!,
-                forceLoadFromRemote: forceLoadFromRemote));
+    final manualCourses = newCourses.toList();
+    final account = StateProvider.personInfo.value;
+    final forceReload = forceLoadFromRemote;
+    forceLoadFromRemote = false;
+    final isUndergraduate =
+        account?.group == UserGroup.FUDAN_UNDERGRADUATE_STUDENT;
+    final harmonyRepository = isUndergraduate && PlatformX.isHarmonyOS
+        ? HarmonyTimetableRepository.instance
+        : null;
+    final (semester, startDate) = _currentTimetableSettings;
+    final saved = restoring
+        ? harmonyRepository?.readCachedTimeTable(semester, startDate)
+        : null;
+    final cached = saved == null
+        ? null
+        : TimeTable.mergeManuallyAddedCourses(saved, manualCourses);
+    _startupTable = cached;
+    final Future<TimeTable?> requested;
+    if (cached != null) {
+      requested = Future.value(cached);
+    } else if (checkGroup(kCompatibleUserGroup)) {
+      if (isUndergraduate) {
+        requested = Retrier.runAsyncWithRetry(() => harmonyRepository != null
+            ? harmonyRepository.loadTimeTable(semester, startDate,
+                forceLoadFromRemote: forceReload, selectedTerm: _requestedSemester)
+            : TimeTableRepository.getInstance().loadTimeTable(semester, startDate,
+                forceLoadFromRemote: forceReload));
+      } else if (forceReload) {
+        requested = PostgraduateTimetableRepository.getInstance().loadTimeTable(
+            StateProvider.personInfo.value!,
+            forceLoadFromRemote: true);
       } else {
-        try {
-          _contentFuture = Future.value(
-              PostgraduateTimetableRepository.getInstance()
-                  .loadTimeTableLocally());
-          // If throw an error, it means we don't have a valid timetable.
-        } catch (_) {
-          _contentFuture = LazyFuture.pack(Future<TimeTable?>.error(
-              NotLoginError(S.current.postgraduates_need_login)));
-        }
+        requested = Future.sync(() {
+          try {
+            return PostgraduateTimetableRepository.getInstance()
+                .loadTimeTableLocally();
+          } catch (_) {
+            throw NotLoginError(S.current.postgraduates_need_login);
+          }
+        });
       }
-      forceLoadFromRemote = false;
     } else {
-      _contentFuture = LazyFuture.pack(
-          Future<TimeTable?>.error(NotLoginError(S.current.not_fudan_student)));
+      requested = Future.error(NotLoginError(S.current.not_fudan_student));
     }
-    _contentFuture?.then(
-        (value) => TimeTable.mergeManuallyAddedCourses(value, newCourses));
+    late final Future<TimeTable?> content;
+    content = LazyFuture.pack(requested.then((table) {
+      if (table == null) return null;
+      final timetable = cached ??
+          TimeTable.mergeManuallyAddedCourses(table, manualCourses);
+      if (PlatformX.isHarmonyOS &&
+          mounted &&
+          identical(_contentFuture, content) &&
+          account != null &&
+          identical(account, StateProvider.personInfo.value) &&
+          PersonInfo.verifySharedPreferences(
+              SettingsProvider.getInstance().preferences!)) {
+        dashboardPageKey.currentState?.refreshTodayCourse(timetable);
+        unawaited(Future<void>.sync(() {
+          final data = encodeTimetableWidget(timetable, DateTime.now());
+          return HarmonyPlatform.updateTimetableWidget(data);
+        }).catchError((Object _) {}));
+      }
+      return timetable;
+    }));
+    _contentFuture = content;
   }
 
   void _startShare(
@@ -225,7 +276,7 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
     await outputFile.writeAsString(converted, flush: true);
     if (PlatformX.isIOS) {
       OpenFile.open(outputFile.absolute.path, type: converter.mimeType);
-    } else if (PlatformX.isAndroid) {
+    } else if (PlatformX.isAndroid || PlatformX.isHarmonyOS) {
       SharePlus.instance.share(ShareParams(files: [
         XFile(outputFile.absolute.path, mimeType: converter.mimeType)
       ]));
@@ -260,7 +311,7 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
       });
     }
     super.initState();
-    _setContent();
+    _setContent(restoring: true);
     converters = {S.current.share_as_ics: ICSConverter()};
     _shareSubscription.bindOnlyInvalid(
         Constant.eventBus.on<ShareTimetableEvent>().listen((_) {
@@ -282,50 +333,39 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
         Constant.eventBus.on<ManuallyAddCourseEvent>().listen((_) async {
           if (_table == null) return;
           if (!mounted) return;
-          newCourses = (await showPlatformDialog<Course?>(
-            context: context,
-            builder: (_) => ManuallyAddCourseDialog(courseAvailableList),
-          ).then<List<Course>>((course) {
-            List<Course> courseList = getCourseList();
-            if (course == null) {
-              return courseList;
-            }
-            List<Course> newCourseList = courseList + [course];
-            SettingsProvider.getInstance().manualAddedCourses = newCourseList;
-            return newCourseList;
-          }));
-          refresh();
+          final course = await _editCourse();
+          if (!mounted || (PlatformX.isHarmonyOS && course == null)) return;
+          newCourses = [...getCourseList(), if (course != null) course];
+          if (course != null) SettingsProvider.getInstance().manualAddedCourses = newCourses;
+          await refresh();
         }),
         hashCode);
     _editCourseSubscription.bindOnlyInvalid(
       Constant.eventBus.on<EditCourseEvent>().listen((event) async {
         if (_table == null) return;
         if (!mounted) return;
-        newCourses =
-            await showPlatformDialog<Course?>(
-              context: context,
-              builder: (_) => ManuallyAddCourseDialog(
-                courseAvailableList,
-                initialCourse: event.course,
-              ),
-            ).then((newCourse) {
-              final courseList = getCourseList();
-              if (newCourse == null) {
-                return courseList;
-              }
-              final newCourseList = [
-                ...courseList.whereNot(
-                  (course) => course.courseId == event.course.courseId,
-                ),
-                newCourse,
-              ];
-              SettingsProvider.getInstance().manualAddedCourses = newCourseList;
-              return newCourseList;
-            });
-        refresh();
+        final edited = await _editCourse(event.course);
+        if (!mounted || (PlatformX.isHarmonyOS && edited == null)) return;
+        if (edited != null) {
+          newCourses = [
+            for (final course in getCourseList())
+              if (course.courseId != event.course.courseId) course,
+            edited,
+          ];
+          SettingsProvider.getInstance().manualAddedCourses = newCourses;
+        }
+        await refresh();
       }),
       hashCode,
     );
+  }
+
+  Future<Course?> _editCourse([Course? initial]) {
+    if (PlatformX.isHarmonyOS) return showHarmonySheet<Course>(context, (_) => HarmonyCourseEditor(
+      initial: initial, initialDay: _showingTime?.weekday ?? DateTime.now().weekday - 1,
+      getCourses: getCourseList));
+    return showPlatformDialog<Course>(context: context, builder: (_) =>
+        ManuallyAddCourseDialog(courseAvailableList, initialCourse: initial));
   }
 
   TutorialCoachMark createTutorial() => TutorialCoachMark(
@@ -413,12 +453,52 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
   Future<void> refresh(
       {bool reloadWhenEmptyData = false,
       bool forceReloadFromRemote = false}) async {
+    final previous = _table;
+    final canUsePrevious = PlatformX.isHarmonyOS &&
+        previous != null &&
+        _visibleTimetableSettings == _currentTimetableSettings;
     if (forceReloadFromRemote) forceLoadFromRemote = true;
     _setContent();
+    final request = _contentFuture;
     // If there is no data before, we call setState once to show a ProgressIndicator.
     if (reloadWhenEmptyData) setState(() {});
-    await _contentFuture;
-    setState(() {});
+    var loaded = false;
+    try {
+      loaded = await request != null;
+    } catch (_) {
+      if (!canUsePrevious) rethrow;
+    } finally {
+      if (mounted && identical(request, _contentFuture)) {
+        final showCached = canUsePrevious && !loaded;
+        setState(() {
+          if (showCached) _contentFuture = Future.value(previous);
+        });
+        if (showCached) {
+          Noticing.showNotice(context, S.of(context).harmony_timetable_cached);
+        }
+      }
+    }
+  }
+
+  void _selectHarmonySemester(SemesterInfo term, String? startDate) {
+    final settings = SettingsProvider.getInstance();
+    final semesterId = term.semesterId;
+    if (settings.timetableSemester != semesterId) {
+      settings.thisSemesterStartDate = startDate;
+    }
+    settings.chooseTimetableSemester(semesterId);
+    _requestedSemester = term;
+    if (_table?.semester?.semesterId != semesterId) _table = null;
+    unawaited(refresh(
+      reloadWhenEmptyData: true,
+      forceReloadFromRemote: true,
+    ).catchError((Object _) {}));
+    if (settings.thisSemesterStartDate == null) {
+      Noticing.showNotice(
+        context,
+        S.of(context).unknown_start_date('${term.schoolYear} ${term.season.code}'),
+      );
+    }
   }
 
   @override
@@ -431,26 +511,47 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
 
   @override
   Widget buildPage(BuildContext context) {
+    final harmony = PlatformX.isHarmonyOS;
+    Widget unavailable(BuildContext context, Widget message) => harmony
+        ? _buildPage(context, null, placeholder: message)
+        : Center(child: message);
+
     return FutureWidget<TimeTable?>(
+      initialData: _startupTable,
       successBuilder:
           (BuildContext context, AsyncSnapshot<TimeTable?> snapshot) {
         if (snapshot.hasData) {
+          _visibleTimetableSettings = _currentTimetableSettings;
+          _startupTable = null;
+          _requestedSemester = null;
           return _buildPage(context, snapshot.data!);
         } else {
-          return const CircularProgressIndicator();
+          return unavailable(context, const DanxiLoading());
         }
       },
       future: _contentFuture,
       errorBuilder: (BuildContext context,
-              AsyncSnapshot<TimeTable?> snapshot) =>
-          ErrorPageWidget.buildWidget(context, snapshot.error,
+              AsyncSnapshot<TimeTable?> snapshot) {
+        final error = ErrorPageWidget.buildWidget(context, snapshot.error,
               stackTrace: snapshot.stackTrace, onTap: () {
         forceLoadFromRemote = true;
         refresh(reloadWhenEmptyData: true);
       },
               buttonText:
-                  snapshot.error is NotLoginError ? S.of(context).login : null),
-      loadingBuilder: Center(child: PlatformCircularProgressIndicator()),
+                  snapshot.error is NotLoginError ? S.of(context).login : null);
+        return harmony ? unavailable(context, error) : error;
+      },
+      loadingBuilder:
+          (BuildContext context, AsyncSnapshot<TimeTable?> snapshot) {
+        final table = snapshot.data;
+        if (harmony && table != null &&
+            (_visibleTimetableSettings == null ||
+                _visibleTimetableSettings == _currentTimetableSettings)) {
+          _visibleTimetableSettings ??= _currentTimetableSettings;
+          return _buildPage(context, table);
+        }
+        return unavailable(context, const DanxiLoading());
+      },
     );
   }
 
@@ -476,7 +577,7 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    event.course.courseName ?? "null",
+                    event.course.courseName ?? S.of(context).timetable,
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   if (event.course.teacherNames != null)
@@ -519,6 +620,45 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
       );
 
   void _onTapCourse(ScheduleBlock block) {
+    if (PlatformX.isHarmonyOS) {
+      final date = DateUtils.addDaysToDate(_table?.startDate ?? TimeTable.defaultStartDate,
+        ((_showingTime?.week ?? 1) - 1) * 7 + block.event.first.time.weekDay);
+      final local = MaterialLocalizations.of(context);
+      String hour(DateTime value) => local.formatTimeOfDay(TimeOfDay.fromDateTime(value), alwaysUse24HourFormat: true);
+      final period = '${hour(block.startOn(date))} – ${hour(block.endOn(date))}';
+      showPlatformModalSheet<void>(context: context, builder: (sheet) {
+        final theme = Theme.of(sheet);
+        final strings = S.of(sheet);
+        return ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(20, 0, 20, 16), children: [
+          for (final event in block.event) ...[
+            Text(event.course.courseName ?? strings.timetable, style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4), Text(local.formatFullDate(date), style: theme.textTheme.bodyMedium),
+            const SizedBox(height: 12),
+            for (final detail in <(IconData, String)>[
+              (Icons.schedule_outlined, period),
+              if (event.course.roomName?.isNotEmpty == true) (Icons.place_outlined, event.course.roomName!),
+              if (event.course.teacherNames?.isNotEmpty == true) (Icons.person_outline_rounded, event.course.teacherNames!.join('、')),
+              if (event.course.courseId?.isNotEmpty == true) (Icons.tag_rounded, event.course.courseId!),
+            ]) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Row(children: [
+              Icon(detail.$1, size: 20, color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 12), Expanded(child: Text(detail.$2, style: theme.textTheme.bodyLarge)),
+            ])),
+            if (event.course.isManuallyAdded) Wrap(spacing: 8, children: [
+              TextButton.icon(icon: const Icon(Icons.edit_outlined), label: Text(strings.modify), onPressed: () {
+                EditCourseEvent(event.course).fire(); Navigator.of(sheet).pop();
+              }),
+              TextButton.icon(icon: const Icon(Icons.delete_outline), label: Text(strings.delete), onPressed: () {
+                newCourses.removeWhere((c) => c.courseId == event.course.courseId);
+                SettingsProvider.getInstance().manualAddedCourses = newCourses;
+                Navigator.of(sheet).pop(); refresh();
+              }),
+            ]),
+            if (event != block.event.last) const Divider(height: 24),
+          ],
+        ]);
+      });
+      return;
+    }
     showPlatformModalSheet(
       context: context,
       builder: (BuildContext context) => SafeArea(
@@ -532,64 +672,85 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
     );
   }
 
-  Widget _buildPage(BuildContext context, TimeTable table) {
+  Widget _buildPage(BuildContext context, TimeTable? table, {Widget? placeholder}) {
     DateTime? lastUpdatedTime = context.select<SettingsProvider, DateTime?>(
         (value) => value.timetableLastUpdated);
 
-    const TimetableStyle style = TimetableStyle();
-    _table = table;
-    _showingTime ??= _table!.now();
-
-    // Limit [_showingTime] to an appropriate range
-    if (_showingTime!.week < 0) _showingTime!.week = 0;
-    if (_showingTime!.week > TimeTable.MAX_WEEK) {
-      _showingTime!.week = TimeTable.MAX_WEEK;
+    TimeNow? today;
+    if (table != null) {
+      table.startDate ??= TimeTable.defaultStartDate;
+      if (_table?.startDate != table.startDate) _showingTime = null;
+      _table = table;
+      today = table.now(PlatformX.isHarmonyOS ? DateTime.now() : null);
+      _showingTime ??= TimeNow(today.week, today.weekday, today.slot);
+      _showingTime!.week = _showingTime!.week.clamp(0, TimeTable.MAX_WEEK);
+      _showingTime!.weekday = _showingTime!.weekday.clamp(0, 6);
     }
-    if (_showingTime!.weekday < 0) _showingTime!.weekday = 0;
-    if (_showingTime!.weekday > 6) _showingTime!.weekday = 6;
 
-    final List<DayEvents> scheduleData = _table!
-        .toDayEvents(_showingTime!.week, compact: TableDisplayType.STANDARD);
-    return RefreshIndicator(
+    final harmony = PlatformX.isHarmonyOS;
+    return DanxiRefresh(
       key: indicatorKey,
-      edgeOffset: MediaQuery.of(context).padding.top,
+      edgeOffset: harmony ? HarmonyScrollInsets.topOf(context) : MediaQuery.paddingOf(context).top,
       color: Theme.of(context).colorScheme.secondary,
       backgroundColor: Theme.of(context).dialogTheme.backgroundColor,
       onRefresh: () async {
         forceLoadFromRemote = true;
-        HapticFeedback.mediumImpact();
+        if (!PlatformX.isHarmonyOS) HapticFeedback.mediumImpact();
         await refresh();
       },
       child: ListView(
+        padding: harmony ? EdgeInsets.only(top: HarmonyScrollInsets.topOf(context), bottom: MediaQuery.paddingOf(context).bottom + 12) : null,
         // This ListView is a workaround, so that we can apply a custom scroll physics to it.
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              PlatformIconButton(
-                icon: const Icon(Icons.chevron_left),
-                onPressed: _showingTime!.week > 0 ? goToPrev : null,
-              ),
-              Text(S.of(context).week(_showingTime!.week)),
-              PlatformIconButton(
-                icon: const Icon(Icons.chevron_right),
-                onPressed:
-                    _showingTime!.week < TimeTable.MAX_WEEK ? goToNext : null,
-              )
-            ],
-          ),
-          ScheduleView(
-            scheduleData,
-            style,
-            _table!.now(),
-            _showingTime!.week,
-            tapCallback: _onTapCourse,
-          ),
-          SizedBox(
+          if (harmony)
+            HarmonyTimetable(
+              table: table,
+              placeholder: placeholder,
+              semester: checkGroup(kSemesterSelectionCompatibleUserGroup)
+                  ? _HarmonySemesterSelection(
+                      key: keyButton1,
+                      semester: _requestedSemester ?? table?.semester ?? _table?.semester,
+                      onSelection: _selectHarmonySemester,
+                    )
+                  : null,
+              week: _showingTime?.week ?? 0,
+              today: today,
+              onWeekChanged: (week) => setState(() => _showingTime!.week = week),
+              onCourseTap: _onTapCourse,
+              onDaySelected: (day) => _showingTime!.weekday = day,
+            )
+          else if (table != null) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                PlatformIconButton(
+                  icon: const Icon(Icons.chevron_left),
+                  onPressed: _showingTime!.week > 0 ? goToPrev : null,
+                ),
+                Text(S.of(context).week(_showingTime!.week)),
+                PlatformIconButton(
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: _showingTime!.week < TimeTable.MAX_WEEK
+                      ? goToNext
+                      : null,
+                )
+              ],
+            ),
+            ScheduleView(
+              table.toDayEvents(_showingTime!.week,
+                  compact: TableDisplayType.STANDARD),
+              const TimetableStyle(),
+              today!,
+              _showingTime!.week,
+              tapCallback: _onTapCourse,
+            ),
+          ],
+          if (table != null) ...[
+          const SizedBox(
             height: 10,
           ),
-          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, children: [
             Text(S.of(context).timetable_last_updated),
             lastUpdatedTime == null
                 ? Text(S.of(context).timetable_no_last_updated)
@@ -601,6 +762,7 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
                 key: keyButton2,
                 onUpdate: (() => indicatorKey.currentState?.show())),
           ]),
+          ],
         ],
       ),
     );
@@ -659,12 +821,36 @@ class SemesterSelectionButtonState extends State<SemesterSelectionButton> {
         );
   }
 
+  void _choose(SemesterInfo e) {
+    SettingsProvider.getInstance().timetableSemester = e.semesterId;
+      setState(() => _selectionInfo = e);
+       // Try to parse the start date
+      String? parsedStartDate =
+          SettingsProvider.getInstance()
+              .semesterStartDates
+              ?.parseStartDate(
+                e.semesterId,
+                group:
+                    StateProvider.personInfo.value!.group,
+              );
+      if (parsedStartDate != null) {
+        SettingsProvider.getInstance()
+            .thisSemesterStartDate = parsedStartDate;
+      } else {
+        Noticing.showNotice(
+            this.context,
+            S.of(context).unknown_start_date(
+                "${e.schoolYear} ${e.season.code}"));
+      }
+      widget.onSelectionUpdate?.call();
+  }
+
   @override
   Widget build(BuildContext context) => FutureWidget<void>(
       future: _future,
       nullable: true,
-      successBuilder: (BuildContext context, AsyncSnapshot<void> snapshot) =>
-          PlatformIconButton(
+      successBuilder: (context, _) {
+        return PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: AutoSizeText(
               "${_selectionInfo!.calendarYear}\n${_selectionInfo!.season.getDisplayedName(context)}",
@@ -681,29 +867,7 @@ class SemesterSelectionButtonState extends State<SemesterSelectionButton> {
                     .map((e) => PlatformContextMenuItem(
                         menuContext: menuContext,
                         onPressed: () {
-                          SettingsProvider.getInstance().timetableSemester =
-                              e.semesterId;
-                          setState(() => _selectionInfo = e);
-
-                          // Try to parse the start date
-                          String? parsedStartDate =
-                              SettingsProvider.getInstance()
-                                  .semesterStartDates
-                                  ?.parseStartDate(
-                                    e.semesterId,
-                                    group:
-                                        StateProvider.personInfo.value!.group,
-                                  );
-                          if (parsedStartDate != null) {
-                            SettingsProvider.getInstance()
-                                .thisSemesterStartDate = parsedStartDate;
-                          } else {
-                            Noticing.showNotice(
-                                this.context,
-                                S.of(context).unknown_start_date(
-                                    "${e.schoolYear} ${e.season.code}"));
-                          }
-                          widget.onSelectionUpdate?.call();
+                          _choose(e);
                         },
                         child: Text(
                           "${e.schoolYear} ${e.season.getDisplayedName(context)}",
@@ -717,7 +881,8 @@ class SemesterSelectionButtonState extends State<SemesterSelectionButton> {
                     .toList(),
               ),
             ),
-          ),
+          );
+      },
       errorBuilder: (BuildContext context, AsyncSnapshot<void> snapshot) =>
           PlatformIconButton(
             padding: EdgeInsets.zero,
@@ -734,6 +899,119 @@ class SemesterSelectionButtonState extends State<SemesterSelectionButton> {
             padding: EdgeInsets.zero,
             icon: Text(S.of(context).loading),
           ));
+}
+
+class _HarmonySemesterSelection extends StatefulWidget {
+  const _HarmonySemesterSelection({
+    super.key,
+    required this.semester,
+    required this.onSelection,
+  });
+
+  final SemesterInfo? semester;
+  final void Function(SemesterInfo, String?) onSelection;
+
+  @override
+  State<_HarmonySemesterSelection> createState() => _HarmonySemesterSelectionState();
+}
+
+class _HarmonySemesterSelectionState extends State<_HarmonySemesterSelection> {
+  Future<SemesterBundle>? _catalog;
+
+  String _label(BuildContext context, SemesterInfo term) =>
+      '${term.schoolYear} ${term.season.getDisplayedName(context)}';
+
+  Future<void> _showSemesters() async {
+    final repository = HarmonyTimetableRepository.instance;
+    final current = widget.semester?.semesterId;
+    final selection = await showPlatformModalSheet<(SemesterInfo, String?)>(
+      context: context,
+      builder: (sheet) => SizedBox(
+        height: (MediaQuery.sizeOf(sheet).height * .54).clamp(190.0, 440.0),
+        child: Column(
+          children: [
+            HarmonySheetHeader(
+              title: S.of(sheet).select_semester,
+              close: () => Navigator.of(sheet).pop(),
+            ),
+            Expanded(
+              child: StatefulBuilder(
+                builder: (_, update) => FutureBuilder<SemesterBundle>(
+                  future: _catalog ??= repository.loadSemesterOptions(),
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return ErrorPageWidget.buildWidget(
+                        context,
+                        snapshot.error,
+                        stackTrace: snapshot.stackTrace,
+                        onTap: () => update(() {
+                          _catalog = repository.loadSemesterOptions();
+                        }),
+                      );
+                    }
+                    final catalog = snapshot.data;
+                    if (catalog == null) {
+                      return const Center(child: DanxiLoading(useNative: false));
+                    }
+                    return ListView.builder(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      itemCount: catalog.semesters.length,
+                      itemBuilder: (context, index) {
+                        final term = catalog.semesters[index];
+                        return ListTile(
+                          title: Text(_label(context, term)),
+                          trailing: term.semesterId == current
+                              ? const HarmonyGlyph(HarmonySymbols.check)
+                              : null,
+                          onTap: () => Navigator.of(sheet).pop((
+                            term,
+                            catalog.startDates.parseStartDate(term.semesterId),
+                          )),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || selection == null) return;
+    widget.onSelection(selection.$1, selection.$2);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final term = widget.semester;
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton(
+        onPressed: _showSemesters,
+        style: TextButton.styleFrom(
+          foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+          padding: const EdgeInsets.symmetric(horizontal: 5),
+          minimumSize: const Size(44, 38),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                term == null ? S.of(context).select_semester : _label(context, term),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 4),
+            const HarmonyGlyph(HarmonySymbols.down, size: 13),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class StartDateSelectionButton extends StatelessWidget {

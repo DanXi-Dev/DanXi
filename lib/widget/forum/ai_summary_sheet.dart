@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'dart:async';
 
 import 'package:dan_xi/generated/l10n.dart';
@@ -137,10 +138,10 @@ class AiSummarySheet extends ConsumerWidget {
           borderRadius:
               const BorderRadius.vertical(top: Radius.circular(16)),
           child: Container(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            color: PlatformX.isHarmonyOS ? Theme.of(context).cardColor : Theme.of(context).colorScheme.surfaceContainerHighest,
             child: Column(
               children: [
-                const SizedBox(height: 8),
+                if (!PlatformX.isHarmonyOS) ...[const SizedBox(height: 8),
                 Container(
                   width: 40,
                   height: 4,
@@ -151,6 +152,7 @@ class AiSummarySheet extends ConsumerWidget {
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
+                ],
                 _buildHeader(context),
                 _buildDisclaimer(context),
                 Expanded(
@@ -247,7 +249,7 @@ class AiSummarySheet extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const LinearProgressIndicator(),
+          if (PlatformX.isHarmonyOS) const DanxiLoading() else const LinearProgressIndicator(),
           const SizedBox(height: 12),
           Text(
             totalFloors != null && totalFloors! > 0

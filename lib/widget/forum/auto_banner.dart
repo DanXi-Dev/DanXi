@@ -15,6 +15,9 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'dart:async';
+import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
 import 'package:dan_xi/model/extra.dart';
 import 'package:dan_xi/page/forum/hole_search.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
@@ -65,13 +68,10 @@ class AutoBannerState extends State<AutoBanner> {
 
   bool updateBannerList() {
     var newList = AnnouncementRepository.getInstance().getBannerExtras();
-    if (newList == null || newList.isEmpty) {
-      return false;
-    }
+    if (newList == null || (!PlatformX.isHarmonyOS && newList.isEmpty)) return false;
   
     setState(() {
-      list = newList;
-      list!.shuffle();
+      list = (PlatformX.isHarmonyOS ? [...newList] : newList)..shuffle();
     });
     return true;
   }
@@ -175,7 +175,7 @@ class AutoBannerState extends State<AutoBanner> {
           }
           list ??= AnnouncementRepository.getInstance().getBannerExtras();
           // Only update if list is null. And if the update fails, return nil
-          if (list == null && !updateBannerList()) {
+          if (list == null) {
             return Container();
           }
           // If the list is empty (i.e. no banner), return nil
@@ -183,6 +183,9 @@ class AutoBannerState extends State<AutoBanner> {
             return Container(); // FIXME: using `nil` here will break the layout. Don't know why.
           }
 
+          if (PlatformX.isHarmonyOS) return _HarmonyAnnouncements(
+            items: list!.whereType<BannerExtra>().toList(), interval: widget.refreshDuration,
+            onAction: onTapAction, onExpand: widget.onExpand);
           // Since the banner is not a fixed size, we need to use [SizedByChildBuilder]
           // to get the height of the banner. Otherwise, [Swiper] will have infinite
           // height bound and throw an exception during build.
@@ -217,5 +220,83 @@ class AutoBannerState extends State<AutoBanner> {
                   ));
         },
         selector: (_, model) => model.isBannerEnabled);
+  }
+}
+
+class _HarmonyAnnouncements extends StatefulWidget {
+  const _HarmonyAnnouncements({required this.items, required this.interval, required this.onAction, this.onExpand});
+  final List<BannerExtra> items;
+  final Duration interval;
+  final ValueChanged<String> onAction;
+  final ValueChanged<bool>? onExpand;
+  @override
+  State<_HarmonyAnnouncements> createState() => _HarmonyAnnouncementsState();
+}
+
+class _HarmonyAnnouncementsState extends State<_HarmonyAnnouncements> with WidgetsBindingObserver {
+  Timer? timer;
+  var index = 0;
+  var expanded = false;
+  bool visible = true;
+  bool foreground = true;
+  @override
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    visible = TickerMode.of(context) && (ModalRoute.isCurrentOf(context) ?? true) &&
+        !MediaQuery.disableAnimationsOf(context) && !MediaQuery.accessibleNavigationOf(context);
+    _cycle();
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) { foreground = state == AppLifecycleState.resumed; _cycle(); }
+  @override
+  void didUpdateWidget(_HarmonyAnnouncements old) {
+    super.didUpdateWidget(old);
+    final previous = old.items.elementAtOrNull(index);
+    final matching = widget.items.indexWhere((e) => e.title == previous?.title && e.action == previous?.action);
+    index = matching < 0 ? 0 : matching;
+    if (old.items.length != widget.items.length || old.interval != widget.interval) _cycle();
+  }
+  void _cycle() {
+    timer?.cancel();
+    if (!visible || !foreground || expanded || widget.items.length < 2) return;
+    timer = Timer.periodic(widget.interval, (_) => setState(() => index = (index + 1) % widget.items.length));
+  }
+  @override
+  void dispose() { timer?.cancel(); WidgetsBinding.instance.removeObserver(this); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final strings = S.of(context);
+    final item = widget.items[index];
+    Widget entry(BannerExtra e, bool full) => InkWell(onTap: e.action.isEmpty ? null : () => widget.onAction(e.action),
+      child: Padding(padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4), child: Row(children: [
+        Expanded(child: Text(e.title, maxLines: full ? null : 2, overflow: full ? null : TextOverflow.ellipsis,
+          style: theme.textTheme.bodyMedium?.copyWith(height: 1.35))),
+        if (e.actionName.trim().isNotEmpty) Padding(padding: const EdgeInsetsDirectional.only(start: 6),
+          child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 76), child: Text(e.actionName,
+            maxLines: full ? 2 : 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary)))),
+      ])));
+    return Padding(padding: const EdgeInsets.fromLTRB(16, 2, 16, 8), child: Material(
+      color: theme.cardColor, borderRadius: BorderRadius.circular(16), clipBehavior: Clip.antiAlias,
+      child: Padding(padding: const EdgeInsetsDirectional.only(start: 12, end: 4), child: Row(crossAxisAlignment:
+        expanded ? CrossAxisAlignment.start : CrossAxisAlignment.center, children: [
+        Padding(padding: EdgeInsets.only(top: expanded ? 12 : 0, right: 7),
+          child: HarmonyGlyph(HarmonySymbols.announcement, size: 18, color: theme.colorScheme.primary)),
+        Expanded(child: expanded ? Column(children: [for (final e in widget.items) entry(e, true)]) :
+          AnimatedSwitcher(duration: visible ? const Duration(milliseconds: 240) : Duration.zero,
+            transitionBuilder: (child, animation) => FadeTransition(opacity: animation, child: SlideTransition(
+              position: Tween(begin: const Offset(0,.25), end: Offset.zero).animate(animation), child: child)),
+            child: ConstrainedBox(key: ValueKey((item.title,item.action)), constraints: BoxConstraints(
+              minHeight: 16 + MediaQuery.textScalerOf(context).scale(14) * 1.35 * 2), child: entry(item, false)))),
+        if (widget.items.length > 1) HarmonyRoundButton(
+          tooltip: expanded ? strings.harmony_hide_announcements : strings.harmony_all_announcements,
+          symbol: expanded ? HarmonySymbols.up : HarmonySymbols.down, onPressed: () {
+            setState(() => expanded = !expanded); _cycle(); widget.onExpand?.call(expanded);
+          }),
+      ]))));
   }
 }

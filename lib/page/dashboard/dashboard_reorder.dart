@@ -16,6 +16,8 @@
  */
 
 import 'package:dan_xi/common/constant.dart';
+import 'package:dan_xi/page/subpage_dashboard.dart';
+import 'package:dan_xi/page/platform_subpage.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/dashboard_card.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
@@ -49,6 +51,7 @@ class DashboardReorderPageState extends State<DashboardReorderPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return const PageWithTab(child: HomeSubpage(editOnOpen: true));
     sequence = SettingsProvider.getInstance().dashboardWidgetsSequence;
 
     // remove invalid cards
@@ -249,8 +252,5 @@ class DashboardReorderPageState extends State<DashboardReorderPage> {
     return widgets;
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-  }
+
 }

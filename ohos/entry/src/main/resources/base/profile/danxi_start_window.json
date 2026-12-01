@@ -1,0 +1,5 @@
+{
+  "startWindowBackgroundColor": "$color:start_window_background",
+  "startWindowBackgroundImage": "$media:danxi_launch_mark",
+  "startWindowBackgroundImageFit": "None"
+}

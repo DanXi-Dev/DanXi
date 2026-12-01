@@ -17,10 +17,14 @@
 
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/page/home_page.dart';
+import 'package:dan_xi/platform/harmony/harmony_chrome.dart';
+import 'package:dan_xi/platform/harmony/harmony_scroll.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/scroller_fix/mirror_scroll_controller.dart';
 import 'package:dan_xi/util/stream_listener.dart';
 import 'package:dan_xi/util/haptic_feedback_util.dart';
 import 'package:dan_xi/widget/libraries/top_controller.dart';
+import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:provider/provider.dart';
@@ -35,10 +39,15 @@ abstract class PlatformSubpage<T> extends StatefulWidget {
   const PlatformSubpage({super.key});
 
   Create<Widget> get title;
+  bool get prominentHarmonyTitle => true;
 
   Create<List<AppBarButtonItem>> get leading => (_) => [];
 
   Create<List<AppBarButtonItem>> get trailing => (_) => [];
+  Iterable<AppBarButtonItem> orderHarmonyActions(
+    List<AppBarButtonItem> leading,
+    List<AppBarButtonItem> trailing,
+  ) => [...leading, ...trailing];
 
   void onDoubleTapOnTab() {}
 
@@ -52,8 +61,9 @@ abstract class PlatformSubpage<T> extends StatefulWidget {
 /// Mark that the page has some [PlatformSubpage] subwidgets.
 class PageWithTab extends StatelessWidget {
   final Widget child;
+  final VoidCallback? openTimetable;
 
-  const PageWithTab({super.key, required this.child});
+  const PageWithTab({super.key, required this.child, this.openTimetable});
 
   @override
   Widget build(BuildContext context) => child;
@@ -95,6 +105,11 @@ abstract class PlatformSubpageState<T extends PlatformSubpage>
   }
 
   Widget buildPage(BuildContext context);
+  double harmonyPinnedHeight(BuildContext context) => 56;
+
+  double harmonySearchExtent(BuildContext context) => 0;
+  Widget harmonyHeader(BuildContext context, String title, List<HarmonyAction> actions, double progress) =>
+      HarmonyTitleBar(title: title, prominent: widget.prominentHarmonyTitle, actions: actions, transparent: true);
 
   @mustCallSuper
   void detachItself() {
@@ -169,6 +184,29 @@ abstract class PlatformSubpageState<T extends PlatformSubpage>
       }).toList();
     }
 
+    final title = widget.title(context);
+    if (PlatformX.isHarmonyOS && title is Text && title.data != null) {
+      final items = widget.orderHarmonyActions(leadingItems, trailingItems);
+      final accessories = items.where((item) => item.useCustomWidget && item.widget is! PlatformPopupMenuX);
+      final actions = <HarmonyAction>[
+        for (final item in items)
+          if (item.widget is PlatformPopupMenuX)
+            HarmonyAction(label: item.caption, icon: HarmonyAction.symbolFor((item.widget as PlatformPopupMenuX).icon),
+              onPressed: () => (item.widget as PlatformPopupMenuX).openFromTitleBar(context),
+              openMenu: (button, anchor) => (item.widget as PlatformPopupMenuX).openFromTitleBar(button, anchor: anchor))
+          else if (!item.useCustomWidget)
+            HarmonyAction(label: item.caption, icon: HarmonyAction.symbolFor(item.widget), onPressed: item.onPressed),
+      ];
+      return PrimaryScrollController(controller: _buildPrimaryScrollController(context),
+        child: Scaffold(body: SafeArea(top: false, bottom: false, child: HarmonyScrollFrame(
+          searchExtent: harmonySearchExtent(context), pinnedHeight: harmonyPinnedHeight(context), header: (c, t) => harmonyHeader(c, title.data!, actions, t),
+          body: accessories.isEmpty ? Builder(builder: buildPage) : Builder(builder: (c) =>
+            Padding(padding: EdgeInsets.only(top: HarmonyScrollInsets.topOf(c)), child: Column(children: [
+              Wrap(children: [for (final item in accessories) item.widget]), Expanded(child: Builder(builder: buildPage)),
+            ]))),
+        ))));
+    }
+
     return PrimaryScrollController(
       controller: _buildPrimaryScrollController(context),
       child: PlatformScaffold(
@@ -178,10 +216,10 @@ abstract class PlatformSubpageState<T extends PlatformSubpage>
               middle: MediaQuery(
                   data: MediaQueryData(
                       textScaler: MediaQuery.textScalerOf(context)),
-                  child: TopController(child: widget.title(context))),
+                  child: TopController(child: title)),
             ),
             material: (_, __) => MaterialAppBarData(
-                title: TopController(child: widget.title(context))),
+                title: TopController(child: title)),
             leading: leadingButton,
             trailingActions: trailingButtons,
           ),

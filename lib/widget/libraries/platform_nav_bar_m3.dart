@@ -34,7 +34,6 @@ class PlatformNavBarM3 extends PlatformNavBar {
   BottomAppBar createMaterialWidget(BuildContext context) {
     final data = material?.call(context, platform(context));
     var tabItems = data?.items ?? items ?? const <BottomNavigationBarItem>[];
-
     var barM3 = NavigationBar(
       selectedIndex: data?.currentIndex ?? currentIndex ?? 0,
       destinations: tabItems

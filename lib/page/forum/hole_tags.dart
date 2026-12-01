@@ -14,6 +14,7 @@
  *     You should have received a copy of the GNU General Public License
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/forum/tag.dart';
 import 'package:dan_xi/repository/forum/forum_repository.dart';
@@ -82,7 +83,7 @@ class BBSTagsPageState extends State<BBSTagsPage> {
                                 ForumRepository.getInstance().loadTags());
                           })),
               loadingBuilder: Center(
-                child: PlatformCircularProgressIndicator(),
+                child: DanxiLoading(),
               ),
             ),
           ),

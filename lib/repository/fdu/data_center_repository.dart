@@ -15,11 +15,13 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dan_xi/repository/base_repository.dart';
 import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
 import 'package:dan_xi/repository/fdu/neo_login_tool.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:dan_xi/util/type_requires.dart';
 import 'package:dio/dio.dart';
@@ -41,6 +43,22 @@ class DataCenterRepository extends BaseRepositoryWithDio {
   static final _instance = DataCenterRepository._();
 
   factory DataCenterRepository.getInstance() => _instance;
+
+  Future<T> _request<T>(
+    RequestOptions options,
+    FutureOr<T> Function(Response<dynamic>) parse,
+  ) {
+    // The portal has a browser entry point for the service that owns the
+    // POST-only data endpoints.
+    final usePortal = PlatformX.isHarmonyOS && options.method == 'POST';
+    return FudanSession.request(
+      options,
+      parse,
+      type: FudanLoginType.Neo2FA,
+      manualLoginUrl: usePortal ? Uri.https('my.fudan.edu.cn', '/') : null,
+      manualLoginMethod: usePortal ? 'GET' : null,
+    );
+  }
 
   /// Divide canteens into different zones.
   /// e.g. 光华，南区，南苑，枫林，张江（枫林和张江无明显划分）
@@ -88,9 +106,7 @@ class DataCenterRepository extends BaseRepositoryWithDio {
       path: DINING_DETAIL_URL,
       responseType: ResponseType.plain,
     );
-    return FudanSession.request(
-        options, (req) => _parseCrowdednessInfo(req.data, areaCode),
-        type: FudanLoginType.Neo2FA);
+    return _request(options, (req) => _parseCrowdednessInfo(req.data, areaCode));
   }
 
   Map<String, TrafficInfo> _parseCrowdednessInfo(
@@ -140,7 +156,7 @@ class DataCenterRepository extends BaseRepositoryWithDio {
       // There are few people get more than 100 exam scores.
       data: {"start": 0, "length": 100},
     );
-    return FudanSession.request(options, (res) {
+    return _request(options, (res) {
       final Map<String, dynamic> data = require(
         res.data,
         () => FudanApiException(options.uri.toString()),
@@ -156,7 +172,7 @@ class DataCenterRepository extends BaseRepositoryWithDio {
           .toList(growable: false);
 
       return scores;
-    }, type: FudanLoginType.Neo2FA);
+    });
   }
 
   Future<List<CardDetailInfo>> getCardDetailInfo() {
@@ -165,13 +181,13 @@ class DataCenterRepository extends BaseRepositoryWithDio {
       path: CARD_DETAIL_URL,
       responseType: ResponseType.json,
     );
-    return FudanSession.request(options, (req) {
+    return _request(options, (req) {
       final data = req.data as Map<String, dynamic>;
       return data["data"]
           .map<CardDetailInfo>(
               (e) => CardDetailInfo.fromList(List<String>.from(e)))
           .toList();
-    }, type: FudanLoginType.Neo2FA);
+    });
   }
 
   Future<List<ElectricityHistoryItem>> getElectricityHistory(
@@ -185,13 +201,13 @@ class DataCenterRepository extends BaseRepositoryWithDio {
           "start": offset,
           "length": size,
         }));
-    return FudanSession.request(options, (req) {
+    return _request(options, (req) {
       final data = req.data as Map<String, dynamic>;
       return data["data"]
           .map<ElectricityHistoryItem>(
               (e) => ElectricityHistoryItem.fromList((e as List).map((item) => item.toString()).toList()))
           .toList();
-    }, type: FudanLoginType.Neo2FA);
+    });
   }
 
   @override

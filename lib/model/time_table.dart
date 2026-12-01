@@ -19,6 +19,7 @@
 
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
+import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
 import 'package:dan_xi/repository/fdu/time_table_repository.dart';
 import 'package:dan_xi/util/vague_time.dart';
 import 'package:dan_xi/widget/time_table/day_events.dart';
@@ -111,6 +112,10 @@ class TimeTable {
   @JsonKey(name: "startTime")
   DateTime? startDate;
 
+  /// The school term associated with the cached undergraduate timetable.
+  @JsonKey(includeIfNull: false)
+  SemesterInfo? semester;
+
   TimeTable();
 
   /// Parse timetable from https://fdjwgl.fudan.edu.cn/student/for-std/course-table/semester/{sem_id}/print-data for Undergraduate.
@@ -158,12 +163,13 @@ class TimeTable {
   /// depending on [startDate].
   ///
   /// If the present time is out of the semester, it could return negative or big result.
-  TimeNow now() {
-    DateTime now = DateTime.now();
+  TimeNow now([DateTime? time]) {
+    final now = time ?? DateTime.now();
     Duration diff = now.difference(startDate!);
     int slot = -1;
     for (int i = 0; i < kCourseSlotStartTime.length; i++) {
-      if (now.isAfter(kCourseSlotStartTime[i].toExactTime())) {
+      final start = kCourseSlotStartTime[i].toExactTime(time);
+      if (time == null ? now.isAfter(start) : !now.isBefore(start)) {
         slot = i;
       }
     }

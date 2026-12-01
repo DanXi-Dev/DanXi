@@ -17,6 +17,9 @@
 
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/feature/base_feature.dart';
+import 'package:dan_xi/feature/lan_connection_notification.dart';
+import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/haptic_feedback_util.dart';
 import 'package:dan_xi/util/noticing.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
@@ -117,6 +120,31 @@ class FeatureCardItemState extends State<FeatureCardItem>
         ),
       ),
     );
+    if (PlatformX.isHarmonyOS && widget.feature is LanConnectionNotification) {
+      final colors = Theme.of(context).colorScheme;
+      card = Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            key: const PageStorageKey<String>('campus-network-notice-expanded'),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+            minTileHeight: 44,
+            childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            iconColor: colors.onSurfaceVariant, textColor: colors.onSurface,
+            leading: Icon(Icons.wifi_off_rounded, size: 18, color: colors.onSurfaceVariant),
+            title: Text(widget.feature.mainTitle!, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant)),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(S.of(context).harmony_remote_access, style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 4),
+              Text(summary.join('\n')),
+              ?widget.feature.trailing,
+            ],
+          ),
+        ),
+      );
+    }
     Widget body = GestureDetector(
       onTap: widget.feature.clickable
           ? () {

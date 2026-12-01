@@ -17,9 +17,12 @@
 
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/platform/harmony/harmony_sheet.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:material_color_generator/material_color_generator.dart';
 
 /// A dialog allowing user to choose a swatch color from the list [Constant.TAG_COLOR_LIST].
@@ -55,6 +58,29 @@ class _SwatchPickerDialogState extends State<SwatchPickerDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        HarmonySheetHeader(title: S.of(context).theme_color, close: () => Navigator.of(context).pop(),
+          confirm: () => Navigator.of(context).pop(_finalSelected), confirmLabel: MaterialLocalizations.of(context).saveButtonLabel),
+        Expanded(child: ListView(padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12), children: [
+          Wrap(spacing: 5, runSpacing: 5, children: [for (final name in Constant.TAG_COLOR_LIST)
+            Builder(builder: (c) {
+              final color = Constant.getColorFromString(name);
+              final selected = color.toARGB32() == _finalSelected.toARGB32();
+              return Semantics(selected: selected, button: true, label: '#${color.toARGB32().toRadixString(16).substring(2).toUpperCase()}',
+                child: InkWell(customBorder: const CircleBorder(), onTap: () => setState(() => _finalSelected = _currentSelected = color),
+                  child: Padding(padding: const EdgeInsets.all(5), child: DecoratedBox(
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+                    child: SizedBox.square(dimension: 36, child: selected ? Center(child: HarmonyGlyph(HarmonySymbols.check,
+                      size: 19, color: color.computeLuminance() > .4 ? Colors.black : Colors.white)) : null)))));
+            })]),
+          const SizedBox(height: 20),
+          Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 280),
+            child: AspectRatio(aspectRatio: 1, child: ColorWheelPicker(color: _finalSelected,
+              onChanged: onColorChanged, onWheel: onWheel, shouldUpdate: true, wheelSquarePadding: 8)))),
+        ])),
+      ]);
+    }
     return PlatformAlertDialog(
       title: ListTile(
         title: Text(S.of(context).theme_color),

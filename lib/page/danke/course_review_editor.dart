@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'dart:async';
 
 import 'package:auto_size_text/auto_size_text.dart';
@@ -39,7 +41,7 @@ import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_layout_grid/flutter_layout_grid.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:provider/provider.dart';
 
@@ -154,7 +156,7 @@ class CourseReviewEditor {
       return false;
     }
 
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
         loadingText: S.of(context).posting, context: context);
     try {
       await CurriculumBoardRepository.getInstance().addReview(post);
@@ -186,7 +188,7 @@ class CourseReviewEditor {
         courseGroup: courseGroup,
         isModify: true);
     if (content == null) return false;
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
         loadingText: S.of(context).posting, context: context);
     try {
       await CurriculumBoardRepository.getInstance()
@@ -298,12 +300,17 @@ class CourseReviewEditorWidgetState extends State<CourseReviewEditorWidget> {
 
   @override
   void dispose() {
+    titleController.dispose();
+    contentController.dispose();
+    teacherFilterNotifier.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Widget textField = PlatformTextField(
+    final Widget textField = PlatformX.isHarmonyOS ? HarmonyWritingField(controller: contentController,
+      hint: S.of(context).curriculum_enter_content, fullscreen: widget.fullscreen, autofocus: widget.focusContent || widget.fullscreen,
+      onChanged: (text) => review.content = text) : PlatformTextField(
       hintText: S.of(context).curriculum_enter_content,
       material: (_, __) => MaterialTextFieldData(
           decoration: widget.fullscreen
@@ -329,7 +336,7 @@ class CourseReviewEditorWidgetState extends State<CourseReviewEditorWidget> {
         .indexWhere((element) => element.id == review.courseId);
     Course? selectedCourse =
         index >= 0 ? widget.courseGroup.courseList![index] : null;
-    if (selectedCourse != null) {
+    if (selectedCourse != null && !PlatformX.isHarmonyOS) {
       teacherFilterNotifier.value = selectedCourse.teachers!;
     }
 
@@ -341,6 +348,59 @@ class CourseReviewEditorWidgetState extends State<CourseReviewEditorWidget> {
         S.of(context).curriculum_ratings_workload_words.split(';');
     final assessmentWord =
         S.of(context).curriculum_ratings_assessment_words.split(';');
+
+    if (PlatformX.isHarmonyOS) {
+      final strings = S.of(context);
+      final theme = Theme.of(context);
+      final courses = widget.courseGroup.courseList!;
+      final teachers = courses.map((e) => e.teachers).whereType<String>().toSet().toList();
+      final teacher = teacherFilterNotifier.value == '*' ? selectedCourse?.teachers : teacherFilterNotifier.value;
+      final sessions = courses.where((course) => course.teachers == teacher).toList();
+      Widget rating(String label, List<String> words, int? grade, void Function(CourseGrade, int) update) =>
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [Expanded(child: Text(label, style: theme.textTheme.titleSmall)),
+              if (grade != null && grade > 0 && grade <= words.length) Text(words[grade - 1],
+                style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary))]),
+            Row(children: [for (var n = 1; n <= 5; n++) IconButton(
+              tooltip: words[n - 1], isSelected: n <= (grade ?? 0), icon: const Icon(Icons.star_outline_rounded),
+              selectedIcon: Icon(Icons.star_rounded, color: theme.colorScheme.primary),
+              onPressed: () { final next = review.grade.clone(); update(next, n); setState(() => review.grade = next); })]),
+          ]));
+      final preview = ValueListenableBuilder<TextEditingValue>(valueListenable: contentController,
+        builder: (context, value, _) => smartRender(context, value.text, false, preview: true));
+      return ListView(padding: EdgeInsets.zero, children: [
+        Text(widget.courseGroup.name ?? widget.courseGroup.getFullName(), style: theme.textTheme.headlineSmall),
+        if (widget.courseGroup.code?.isNotEmpty == true) Text(widget.courseGroup.code!, style: theme.textTheme.bodySmall),
+        const SizedBox(height: 12),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: HarmonyChoice<String>(title: strings.course_teacher_name, values: teachers, value: teacher,
+            hint: strings.curriculum_select_teacher, label: (value) => value,
+            select: (value) => setState(() { teacherFilterNotifier.value = value; if (selectedCourse?.teachers != value) review.courseId = -1; }))),
+          const SizedBox(width: 8),
+          Expanded(child: HarmonyChoice<Course>(title: strings.course_schedule, values: sessions, value: selectedCourse,
+            hint: strings.curriculum_select_time, label: (course) => course.formatTime(),
+            select: (course) => setState(() => review.courseId = course.id!))),
+        ]),
+        const SizedBox(height: 12),
+        TextField(controller: titleController, autofocus: !widget.focusContent,
+          onChanged: (value) => review.title = value, style: theme.textTheme.titleLarge,
+          decoration: InputDecoration(hintText: strings.curriculum_enter_title)),
+        const SizedBox(height: 14),
+        HarmonyComposeArea(editLabel: strings.harmony_writing, previewLabel: strings.preview, field: textField, preview: preview,
+          tools: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+            _buildIntroButton(context, IconFont.markdown, strings.markdown_enabled, strings.markdown_description),
+            _buildIntroButton(context, IconFont.tex, strings.latex_enabled, strings.latex_description),
+            TextButton(onPressed: () => BrowserUtil.openUrl('https://www.fduhole.com/doc', context), child: Text(strings.community_convention)),
+          ])),
+        HarmonyGroup(margin: const EdgeInsets.only(top: 8, bottom: 10), children: [
+          rating(strings.curriculum_ratings_overall, overallWord, review.grade.overall, (g, n) => g.overall = n),
+          rating(strings.curriculum_ratings_content, contentWord, review.grade.content, (g, n) => g.content = n),
+          rating(strings.curriculum_ratings_workload, workloadWord, review.grade.workload, (g, n) => g.workload = n),
+          rating(strings.curriculum_ratings_assessment, assessmentWord, review.grade.assessment, (g, n) => g.assessment = n),
+        ]),
+      ]);
+    }
 
     // Reduce the line height to fit into the dropdown list
     final listItemStyle = const TextStyle(height: 1.0);
@@ -708,49 +768,34 @@ class CourseReviewEditorPageState extends State<CourseReviewEditorPage> {
 
   PostInterceptor? _interceptor;
 
-  @override
-  void initState() {
-    super.initState();
-  }
+  bool _initialized = false;
 
   @override
   void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
     _interceptor = widget.arguments?['interceptor'];
     _courseGroup = widget.arguments!['course_group'];
     _title =
         widget.arguments!['title'] ?? S.of(context).forum_post_enter_content;
     _isModify = widget.arguments!['modify'] ?? false;
 
-    // When modifying, do not copy
     if (_isModify) {
-      if (widget.arguments!.containsKey('initial_content') &&
-          widget.arguments!['initial_content'] is CourseReviewEditorText) {
-        review.copyValuesFrom(
-            widget.arguments!['initial_content'] as CourseReviewEditorText);
-      }
+      final previous = widget.arguments?['initial_content'];
+      if (previous is CourseReviewEditorText) review.copyValuesFrom(previous);
     } else {
-      review.addListener(() {
-        context
-            .read<ForumProvider>()
-            .courseReviewEditorCache[_courseGroup.code]!
-            .copyValuesFrom(review);
-      });
-      if (context
-          .read<ForumProvider>()
-          .courseReviewEditorCache
-          .containsKey(_courseGroup.code)) {
-        review.copyValuesFrom(context
-            .read<ForumProvider>()
-            .courseReviewEditorCache[_courseGroup.code]!);
-      } else {
-        context
-                .read<ForumProvider>()
-                .courseReviewEditorCache[_courseGroup.code] =
-            CourseReviewEditorText.newInstance();
-      }
+      final cache = context.read<ForumProvider>().courseReviewEditorCache;
+      final draft = cache.putIfAbsent(_courseGroup.code, CourseReviewEditorText.newInstance);
+      review.copyValuesFrom(draft);
+      review.addListener(() => draft.copyValuesFrom(review));
     }
+  }
 
-    super.didChangeDependencies();
+  @override
+  void dispose() {
+    review.dispose();
+    super.dispose();
   }
 
   @override
@@ -768,6 +813,15 @@ class CourseReviewEditorPageState extends State<CourseReviewEditorPage> {
       _justExitedFullscreen = false;
       focusContentFlag = true;
     }
+    final editor = SafeArea(
+          bottom: false,
+          child: Padding(
+              padding: EdgeInsets.all(PlatformX.isHarmonyOS ? 16 : 8),
+              child: CourseReviewEditorWidget(
+                  fullscreen: _isFullscreen,
+                  focusContent: focusContentFlag,
+                  courseGroup: _courseGroup,
+                  review: review)));
     return PlatformScaffold(
       iosContentBottomPadding: false,
       iosContentPadding: false,
@@ -785,7 +839,7 @@ class CourseReviewEditorPageState extends State<CourseReviewEditorPage> {
                       _justExitedFullscreen = true;
                     }
                   })),
-          PlatformIconButton(
+          if (!PlatformX.isHarmonyOS) PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: PlatformX.isMaterial(context)
                 ? const Icon(Icons.send)
@@ -794,15 +848,8 @@ class CourseReviewEditorPageState extends State<CourseReviewEditorPage> {
           ),
         ],
       ),
-      body: SafeArea(
-          bottom: false,
-          child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: CourseReviewEditorWidget(
-                  fullscreen: _isFullscreen,
-                  focusContent: focusContentFlag,
-                  courseGroup: _courseGroup,
-                  review: review))),
+      body: PlatformX.isHarmonyOS ? ListenableBuilder(listenable: review, child: editor, builder: (context, child) =>
+        HarmonyPublishBar(label: S.of(context).harmony_publish, onPublish: review.isValid() ? _sendDocument : null, child: child!)) : editor,
     );
   }
 
@@ -810,7 +857,7 @@ class CourseReviewEditorPageState extends State<CourseReviewEditorPage> {
     if (!review.isValid()) return;
 
     if ((await _interceptor?.call(context, review)) ?? true) {
-      Navigator.pop<CourseReviewEditorText>(context, review);
+      if (mounted) Navigator.pop<CourseReviewEditorText>(context, review);
     }
   }
 }

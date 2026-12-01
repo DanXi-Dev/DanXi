@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/person.dart';
@@ -29,7 +31,7 @@ import 'package:dan_xi/util/viewport_utils.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:provider/provider.dart';
 
 /// Forum login wizard page.
@@ -108,8 +110,10 @@ class HoleLoginPageState extends State<HoleLoginPage> {
       child: Provider<LoginInfoModel>(
         create: (BuildContext context) => model,
         child: PlatformScaffold(
+            appBar: PlatformX.isHarmonyOS ? PlatformAppBarX(title: Text(S.of(context).login),
+              automaticallyImplyLeading: false, leading: !_currentWidget.backable ? null : BackButton(onPressed: () => Navigator.maybePop(context))) : null,
             material: (_, __) =>
-                MaterialScaffoldData(resizeToAvoidBottomInset: false),
+                MaterialScaffoldData(resizeToAvoidBottomInset: PlatformX.isHarmonyOS),
             cupertino: (_, __) =>
                 CupertinoPageScaffoldData(resizeToAvoidBottomInset: false),
             iosContentBottomPadding: false,
@@ -151,6 +155,13 @@ abstract class SubStatelessWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      return SingleChildScrollView(padding: const EdgeInsets.fromLTRB(20, 18, 20, 20), child: Center(
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            buildContent(context),
+          ]))));
+    }
     Size size = ViewportUtils.getMainNavigatorSize(context);
     return Align(
       alignment: Alignment.topCenter,
@@ -414,7 +425,7 @@ class OTLoadingWidget extends SubStatelessWidget {
           height: 32,
         ),
         Center(
-          child: PlatformCircularProgressIndicator(),
+          child: DanxiLoading(),
         )
       ],
     );

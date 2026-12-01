@@ -22,6 +22,7 @@ import 'package:dan_xi/model/celebration.dart';
 import 'package:dan_xi/model/remote_sticker.dart';
 import 'package:dan_xi/model/extra.dart';
 import 'package:dan_xi/util/io/dio_utils.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/shared_preferences.dart';
 import 'package:dio/dio.dart';
 import 'package:pub_semver/pub_semver.dart';
@@ -149,12 +150,12 @@ class AnnouncementRepository {
   }
 
   UpdateInfo? checkVersion() {
-    if (_tomlCache == null) {
-      return null;
-    }
-
-    return UpdateInfo(
-        _tomlCache!['latest_version']['flutter'], _tomlCache!['change_log']);
+    final versions = _tomlCache?['latest_version'];
+    if (versions is! Map<String, dynamic>) return null;
+    final platform = PlatformX.isHarmonyOS ? 'harmonyos' : 'flutter';
+    final version = versions[platform];
+    if (version is! String) return null;
+    return UpdateInfo(version, _tomlCache?['change_log']);
   }
 
   Celebration parseCelebration(Map<String, dynamic> m) {

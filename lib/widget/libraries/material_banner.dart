@@ -58,7 +58,22 @@ class SlimMaterialBanner extends StatelessWidget {
         ],
       ),
     );
-    if (PlatformX.isCupertino(context)) {
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      body = Material(color: theme.cardColor, borderRadius: BorderRadius.circular(16), clipBehavior: Clip.antiAlias,
+        child: InkWell(onTap: onTapAction, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            if (icon != null) SizedBox(width: 32, child: IconTheme(data: IconThemeData(size: 20,
+              color: theme.colorScheme.primary), child: icon!)),
+            const SizedBox(width: 6), Expanded(child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium)),
+            if (onTapAction != null) ...[const SizedBox(width: 4),
+              if (actionName?.isNotEmpty == true) Flexible(child: Text(actionName!, maxLines: 1,
+                overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary))),
+              const Icon(Icons.chevron_right_rounded, size: 16)],
+          ]))));
+      body = Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2), child: body);
+    } else if (PlatformX.isCupertino(context)) {
       body = Card(child: body);
     } else {
       body = Container(

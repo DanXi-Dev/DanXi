@@ -15,6 +15,9 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/repository/fdu/ecard_repository.dart';
@@ -78,7 +81,7 @@ class CardDetailPage extends HookConsumerWidget {
                   controller: PrimaryScrollController.of(context),
                   child: ListView(
                     controller: PrimaryScrollController.of(context),
-                    children: _getListWidgets(value),
+                    children: PlatformX.isHarmonyOS ? _ledger(context, value) : _getListWidgets(value),
                   ),
                 ))),
         AsyncError(:final error, :final stackTrace) =>
@@ -86,7 +89,7 @@ class CardDetailPage extends HookConsumerWidget {
               stackTrace: stackTrace,
               onTap: () =>
                   ref.refresh(currentCardRecordProvider)),
-        _ => Center(child: PlatformCircularProgressIndicator()),
+        _ => Center(child: DanxiLoading()),
       };
     }
 
@@ -100,7 +103,16 @@ class CardDetailPage extends HookConsumerWidget {
         child: Text(S.of(context).ecard_balance_log),
       )),
       body: Column(children: [
-        TagContainer(
+        if (PlatformX.isHarmonyOS) ...[
+          if (arguments.cardInfo.cash != null) Container(width: double.infinity, padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(S.of(context).ecard_balance, style: Theme.of(context).textTheme.labelLarge),
+              Text(Constant.yuanSymbol(arguments.cardInfo.cash), style: Theme.of(context).textTheme.displaySmall?.copyWith(fontWeight: FontWeight.w600)),
+            ])),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 2, 16, 10), child: HarmonySegment<int>(
+            values: const [-1, 0, 1, 2], value: dayId.value, label: (i) => i < 0 ? S.of(context).harmony_recent : tags[i].tagTitle!,
+            select: (i) => dayId.value = i)),
+        ] else TagContainer(
             fillRandomColor: false,
             fixedColor: Theme.of(context).colorScheme.secondary,
             fontSize: 16,
@@ -114,6 +126,25 @@ class CardDetailPage extends HookConsumerWidget {
         buildRecordWidget(),
       ]),
     );
+  }
+
+  List<Widget> _ledger(BuildContext context, List<CardRecord> records) {
+    final byDay = <DateTime, List<CardRecord>>{};
+    for (final record in records) {
+      byDay.putIfAbsent(DateUtils.dateOnly(record.time), () => []).add(record);
+    }
+    final locale = Localizations.localeOf(context).toString();
+    final theme = Theme.of(context);
+    if (records.isEmpty) return [Padding(padding: const EdgeInsets.all(24), child: Center(child: Text(S.of(context).no_data)))];
+    return [for (final day in byDay.entries) ...[
+      HarmonySectionLabel(DateFormat.yMMMd(locale).format(day.key)),
+      HarmonyGroup(children: [for (final record in day.value) ListTile(
+        title: Text(record.location), subtitle: Text([DateFormat.Hm(locale).format(record.time), record.type].join('  ·  ')),
+        trailing: Text((record.type.contains('充值') ? '+' : '−') + Constant.yuanSymbol(record.payment),
+          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600,
+            color: record.type.contains('充值') ? theme.colorScheme.primary : null)),
+      )]),
+    ]];
   }
 
   List<Widget> _getListWidgets(List<CardRecord> records) {

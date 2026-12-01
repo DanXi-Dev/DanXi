@@ -1,0 +1,11 @@
+{
+  "app": {
+    "bundleName": "com.fduhole.danxi",
+    "vendor": "DanXi-Dev",
+    "versionCode": 351,
+    "versionName": "1.0.0",
+    "buildVersion": "1",
+    "icon": "$media:danxi_layered_icon",
+    "label": "$string:app_name"
+  }
+}

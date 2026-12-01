@@ -25,6 +25,8 @@ import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/celebration.dart';
 import 'package:dan_xi/model/dashboard_card.dart';
 import 'package:dan_xi/model/extra.dart';
+import 'package:crypto/crypto.dart' show sha256;
+import 'package:dan_xi/model/forum/division.dart';
 import 'package:dan_xi/model/forum/jwt.dart';
 import 'package:dan_xi/model/forum/tag.dart';
 import 'package:dan_xi/model/time_table.dart';
@@ -51,9 +53,13 @@ class SettingsProvider with ChangeNotifier {
   //    "autotick_last_cancel_date";
   //static const String KEY_PREFERRED_THEME = "theme";
   static const String KEY_FORUM_TOKEN = "fduhole_token_v3";
+  static const String KEY_HARMONY_PENDING_SUBSCRIPTIONS = 'harmony_pending_subscriptions';
+  static const String KEY_HARMONY_FORUM_DIVISIONS = 'harmony_forum_divisions';
   static const String KEY_FORUM_SORTORDER = "fduhole_sortorder";
   static const String KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE =
       "ec_last_choice";
+  static const _classroomCampusKey = 'harmony_classroom_campus';
+  static const _shuttleRouteKey = 'harmony_shuttle_route';
   static const String KEY_FORUM_FOLDBEHAVIOR = "fduhole_foldbehavior";
   static const String KEY_DASHBOARD_WIDGETS = "dashboard_widgets_json";
   static const String KEY_THIS_SEMESTER_START_DATE = "this_semester_start_date";
@@ -68,6 +74,8 @@ class SettingsProvider with ChangeNotifier {
   static const String KEY_BACKGROUND_IMAGE_PATH = "background";
   static const String KEY_SEARCH_HISTORY = "search_history";
   static const String KEY_TIMETABLE_SEMESTER = "timetable_semester";
+  static const String KEY_SELECTED_TIMETABLE_SEMESTER =
+      "selected_timetable_semester";
   static const String KEY_CUSTOM_USER_AGENT = "custom_user_agent";
   static const String KEY_BANNER_ENABLED = "banner_enabled";
   static const String KEY_AI_SUMMARY_ENABLED = "ai_summary_enabled";
@@ -172,10 +180,17 @@ class SettingsProvider with ChangeNotifier {
   }
 
   String? get timetableSemester {
-    if (preferences!.containsKey(KEY_TIMETABLE_SEMESTER)) {
-      return preferences!.getString(KEY_TIMETABLE_SEMESTER);
+    final prefs = preferences!;
+    if (!prefs.containsKey(KEY_TIMETABLE_SEMESTER)) return null;
+    final semester = prefs.getString(KEY_TIMETABLE_SEMESTER);
+    if (PlatformX.isHarmonyOS &&
+        prefs.getString(KEY_SELECTED_TIMETABLE_SEMESTER) != semester &&
+        DateTime.tryParse(thisSemesterStartDate ?? '')?.isAfter(DateTime.now()) ==
+            true) {
+      // The previous default could save a term that had not started yet.
+      return null;
     }
-    return null;
+    return semester;
   }
 
   set timetableSemester(String? value) {
@@ -185,6 +200,11 @@ class SettingsProvider with ChangeNotifier {
       preferences!.remove(KEY_TIMETABLE_SEMESTER);
     }
     notifyListeners();
+  }
+
+  void chooseTimetableSemester(String value) {
+    preferences!.setString(KEY_SELECTED_TIMETABLE_SEMESTER, value);
+    timetableSemester = value;
   }
 
   FileImage? get backgroundImage {
@@ -352,6 +372,88 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  // Old preferences index the original building list. Resolve the saved code
+  // before applying the Harmony filter order.
+  int? _savedRoomBuildingIndex(Campus location) {
+    final stored =
+        preferences!.getInt(
+          '$KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE.$location',
+        ) ??
+        (location == campus
+            ? preferences!.getInt(KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE)
+            : null);
+    return stored != null &&
+            stored >= 0 &&
+            stored < location.getTeachingBuildings().length
+        ? stored
+        : null;
+  }
+
+  int roomBuildingIndex(Campus location) =>
+      _savedRoomBuildingIndex(location) ?? 0;
+
+  String campusBoardBuilding(Campus location) {
+    final index = _savedRoomBuildingIndex(location);
+    return index == null
+        ? location.roomFilterBuildings.first
+        : location.getTeachingBuildings()[index];
+  }
+
+  void chooseRoomBuilding(Campus location, int index) {
+    preferences!.setInt('$KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE.$location', index);
+    if (location == campus) preferences!.setInt(KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE, index);
+    notifyListeners();
+  }
+
+  Campus? _campusFromName(String? name) =>
+      Constant.CAMPUS_VALUES.where((value) => value.name == name).firstOrNull;
+
+  Campus? get classroomCampusPreference =>
+      _campusFromName(preferences!.getString(_classroomCampusKey));
+
+  Campus get classroomCampus => classroomCampusPreference ?? campus;
+
+  void chooseClassroomCampus(Campus? location) {
+    if (location == classroomCampusPreference) return;
+    if (location == null) {
+      preferences!.remove(_classroomCampusKey);
+    } else {
+      preferences!.setString(_classroomCampusKey, location.name);
+    }
+    notifyListeners();
+  }
+
+  ({Campus? origin, Campus? destination}) get shuttlePreference {
+    final parts = preferences!.getString(_shuttleRouteKey)?.split('/');
+    return (
+      origin: _campusFromName(parts?.firstOrNull),
+      destination: _campusFromName(parts?.elementAtOrNull(1)),
+    );
+  }
+
+  ({Campus origin, Campus? destination}) get shuttleRoute {
+    final saved = shuttlePreference;
+    final origin = saved.origin ?? campus;
+    return (
+      origin: origin,
+      destination: saved.destination == origin ? null : saved.destination,
+    );
+  }
+
+  void chooseShuttleRoute({required Campus? origin, required Campus? destination}) {
+    if (destination == (origin ?? campus)) destination = null;
+    if (shuttlePreference == (origin: origin, destination: destination)) return;
+    if (origin == null && destination == null) {
+      preferences!.remove(_shuttleRouteKey);
+    } else {
+      preferences!.setString(
+        _shuttleRouteKey,
+        '${origin?.name ?? ''}/${destination?.name ?? ''}',
+      );
+    }
+    notifyListeners();
+  }
+
   String? get thisSemesterStartDate {
     if (preferences!.containsKey(KEY_THIS_SEMESTER_START_DATE)) {
       return preferences!.getString(KEY_THIS_SEMESTER_START_DATE)!;
@@ -393,6 +495,7 @@ class SettingsProvider with ChangeNotifier {
           (json.decode(preferences!.getString(KEY_DASHBOARD_WIDGETS)!) as List)
               .map((i) => DashboardCard.fromJson(i))
               .toList();
+      if (PlatformX.isHarmonyOS) rawCardList = DashboardCard.campusLayout(rawCardList);
       // Merge new features which are added in the new version.
       for (var element in Constant.defaultDashboardCardList) {
         if (!element.isSpecialCard &&
@@ -403,14 +506,15 @@ class SettingsProvider with ChangeNotifier {
       }
       return rawCardList;
     }
-    // [defaultDashboardCardList] is an immutable list, do not
-    // return it directly!
-    // Make a copy instead.
-    return Constant.defaultDashboardCardList.toList();
+    return Constant.defaultDashboardCardList;
   }
 
   set dashboardWidgetsSequence(List<DashboardCard>? value) {
-    preferences!.setString(KEY_DASHBOARD_WIDGETS, jsonEncode(value));
+    if (value == null) {
+      preferences!.remove(KEY_DASHBOARD_WIDGETS);
+    } else {
+      preferences!.setString(KEY_DASHBOARD_WIDGETS, jsonEncode(value));
+    }
     notifyListeners();
   }
 
@@ -449,6 +553,24 @@ class SettingsProvider with ChangeNotifier {
   }
 
   set campus(Campus campus) {
+    final previous =
+        preferences!.getString(KEY_PREFERRED_CAMPUS) ??
+        Campus.HANDAN_CAMPUS.toString();
+    if (previous != campus.toString() &&
+        preferences!.containsKey(KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE)) {
+      preferences!.setInt(
+        '$KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE.$previous',
+        lastECBuildingChoiceRepresentation,
+      );
+      final next = preferences!.getInt(
+        '$KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE.$campus',
+      );
+      if (next == null) {
+        preferences!.remove(KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE);
+      } else {
+        preferences!.setInt(KEY_EMPTY_CLASSROOM_LAST_BUILDING_CHOICE, next);
+      }
+    }
     preferences!.setString(KEY_PREFERRED_CAMPUS, campus.toString());
     notifyListeners();
   }
@@ -521,13 +643,87 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  void deleteAllForumData() {
-    preferences!.remove(KEY_FORUM_TOKEN);
-    //preferences!.remove(KEY_LAST_PUSH_TOKEN);
-    preferences!.remove(KEY_FORUM_FOLDBEHAVIOR);
-    preferences!.remove(KEY_FORUM_SORTORDER);
-    preferences!.remove(KEY_HIDE_FORUM);
-    preferences!.remove(KEY_HIDDEN_TAGS);
+  // The opaque session fingerprint lets the tab strip open offline, before /users/me.
+  // Once the profile is available its ID also survives a refresh-token rotation.
+  String _divisionSessionKey(JWToken token) =>
+      sha256.convert(utf8.encode(token.refresh!)).toString();
+
+  List<OTDivision> storedForumDivisions(String server, JWToken token, int? userId) {
+    final raw = preferences?.getString(KEY_HARMONY_FORUM_DIVISIONS);
+    if (raw == null || !token.isValid) return const [];
+    try {
+      final record = jsonDecode(raw);
+      if (record is! Map || record['server'] != server) return const [];
+      final sameAccount = userId == null
+          ? record['session'] == _divisionSessionKey(token)
+          : record['user'] == userId;
+      if (!sameAccount || record['divisions'] is! List) return const [];
+      return [
+        for (final item in record['divisions'])
+          if (item is Map<String, dynamic> &&
+              item['division_id'] is int && item['name'] is String)
+            OTDivision.fromJson(item),
+      ];
+    } on FormatException {
+      return const [];
+    } on TypeError {
+      return const [];
+    }
+  }
+
+  Future<void> saveForumDivisions(String server, JWToken token, int userId, List<OTDivision> divisions) async {
+    if (!token.isValid) return;
+    await preferences?.setString(KEY_HARMONY_FORUM_DIVISIONS, jsonEncode({
+      'server': server,
+      'user': userId,
+      'session': _divisionSessionKey(token),
+      'divisions': [
+        for (final item in divisions)
+          {
+            'division_id': item.division_id,
+            'name': item.name,
+            'description': item.description,
+          },
+      ],
+    }));
+  }
+
+  Set<int> pendingSubscriptions(String server, int user) {
+    final raw = preferences?.getString(KEY_HARMONY_PENDING_SUBSCRIPTIONS);
+    if (raw == null) return {};
+    try {
+      final record = jsonDecode(raw);
+      if (record is Map && record['server'] == server && record['user'] == user && record['ids'] is List) {
+        return (record['ids'] as List).whereType<int>().toSet();
+      }
+    } on FormatException {
+      return {};
+    }
+    return {};
+  }
+
+  Future<void> savePendingSubscriptions(String server, int user, Set<int> ids) async {
+    if (ids.isEmpty) {
+      await preferences?.remove(KEY_HARMONY_PENDING_SUBSCRIPTIONS);
+    } else {
+      await preferences?.setString(KEY_HARMONY_PENDING_SUBSCRIPTIONS,
+          jsonEncode({'server': server, 'user': user, 'ids': ids.toList()}));
+    }
+  }
+
+  Future<void> deleteAllForumData() async {
+    final prefs = preferences!;
+    for (final key in [
+      KEY_FORUM_TOKEN,
+      KEY_FORUM_FOLDBEHAVIOR,
+      KEY_FORUM_SORTORDER,
+      if (PlatformX.isHarmonyOS) ...[KEY_HARMONY_FORUM_DIVISIONS, KEY_HARMONY_PENDING_SUBSCRIPTIONS],
+      KEY_HIDE_FORUM,
+      KEY_HIDDEN_TAGS,
+    ]) {
+      final removal = prefs.remove(key);
+      if (PlatformX.isHarmonyOS) await removal;
+    }
   }
 
   //Debug Mode

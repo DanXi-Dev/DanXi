@@ -1,0 +1,23 @@
+{
+  "forms": [
+    {
+      "name": "DanXiToday",
+      "displayName": "$string:widget_timetable_title",
+      "description": "$string:widget_timetable_description",
+      "src": "./ets/timetablewidget/TimetableCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": true,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "00:05",
+      "updateDuration": 0,
+      "defaultDimension": "2*2",
+      "supportDimensions": ["2*2"]
+    }
+  ]
+}

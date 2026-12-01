@@ -1,3 +1,4 @@
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/forum/quiz_answer.dart';
 import 'package:dan_xi/model/forum/quiz_question.dart';
@@ -438,6 +439,14 @@ class OptionWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      return Semantics(selected: active, button: true, child: Padding(padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Material(color: active ? theme.colorScheme.primary.withValues(alpha: .11) : theme.cardColor,
+          borderRadius: BorderRadius.circular(16), clipBehavior: Clip.antiAlias, child: ListTile(
+            title: Text(content), leading: Text(label, style: theme.textTheme.titleMedium),
+            trailing: active ? Icon(Icons.check_rounded, color: theme.colorScheme.primary) : null, onTap: tapCallback))));
+    }
     final highlightColor = Color(SettingsProvider.getInstance().primarySwatch);
 
     return GestureDetector(

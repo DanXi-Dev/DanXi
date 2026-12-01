@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/person.dart';
 import 'package:dan_xi/provider/state_provider.dart';
@@ -26,7 +28,6 @@ import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/libraries/top_controller.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 /// A list page showing AAO notices.
 ///
@@ -53,7 +54,7 @@ class AAONoticesListState extends State<AAONoticesList> {
 
   @override
   Widget build(BuildContext context) {
-    return PlatformScaffold(
+    return PlatformReadingScaffold(
       iosContentBottomPadding: false,
       iosContentPadding: false,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -68,7 +69,9 @@ class AAONoticesListState extends State<AAONoticesList> {
               child: PagedListView<Notice>(
             withScrollbar: true,
             scrollController: PrimaryScrollController.of(context),
-            builder: (_, __, ___, Notice value) => ListTile(
+            builder: (_, __, ___, Notice value) => PlatformX.isHarmonyOS
+              ? HarmonyReadingRow(title: value.title, detail: value.time, onTap: () => BrowserUtil.openUrl(value.url, context, null, true))
+              : ListTile(
               leading: PlatformX.isMaterial(context)
                   ? const Icon(Icons.info)
                   : const Icon(CupertinoIcons.info_circle_fill),
@@ -77,7 +80,7 @@ class AAONoticesListState extends State<AAONoticesList> {
               onTap: () => BrowserUtil.openUrl(value.url, context, null, true),
             ),
             loadingBuilder: (_) => Center(
-              child: PlatformCircularProgressIndicator(),
+              child: DanxiLoading(),
             ),
             endBuilder: (_) => Column(
               crossAxisAlignment: CrossAxisAlignment.center,

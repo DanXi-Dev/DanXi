@@ -16,6 +16,8 @@
  */
 
 import 'package:cookie_jar/cookie_jar.dart';
+import 'package:dan_xi/platform/harmony/harmony_fudan_cookies.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/repository/cookie/independent_cookie_jar.dart';
 import 'package:dan_xi/util/io/dio_utils.dart';
@@ -60,7 +62,9 @@ abstract class BaseRepositoryWithDio {
   @protected
   IndependentCookieJar? get cookieJar {
     if (!_cookieJars.containsKey(linkHost)) {
-      _cookieJars[linkHost] = IndependentCookieJar();
+      _cookieJars[linkHost] = HarmonyPlatform.isSupported
+          ? IndependentCookieJar(scope: const HarmonyFudanCookieScope())
+          : IndependentCookieJar();
     }
     return _cookieJars[linkHost];
   }

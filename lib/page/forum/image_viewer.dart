@@ -14,6 +14,9 @@
  *     You should have received a copy of the GNU General Public License
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -22,6 +25,7 @@ import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/util/io/cache_manager_with_webvpn.dart';
 import 'package:dan_xi/util/io/dio_utils.dart';
 import 'package:dan_xi/util/noticing.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
@@ -102,6 +106,7 @@ class ImageViewerPageState extends State<ImageViewerPage> {
   Map<ImageUrlInfo, String?> originalLoadFailError = {};
   Map<ImageUrlInfo, bool> originalLoading = {};
   bool nextPageLoading = false;
+  bool _controlsVisible = true;
 
   late int showIndex;
   late int lastIndex;
@@ -111,7 +116,9 @@ class ImageViewerPageState extends State<ImageViewerPage> {
     super.initState();
     _initInfo = ImageUrlInfo(
         widget.arguments!['preview_url'], widget.arguments!['hd_url']!);
-    _imageList = widget.arguments!['image_list'] ?? [_initInfo];
+    final images = widget.arguments!['image_list'] ?? [_initInfo];
+    _imageList = PlatformX.isHarmonyOS ? List<ImageUrlInfo>.of(images) : images;
+    if (PlatformX.isHarmonyOS && !_imageList.contains(_initInfo)) _imageList.insert(0, _initInfo);
     _imageLoader = widget.arguments!['loader'];
     lastIndex = widget.arguments!['last_page'] ?? 0;
     initialIndex = showIndex = _imageList.indexOf(_initInfo);
@@ -121,8 +128,9 @@ class ImageViewerPageState extends State<ImageViewerPage> {
 
   @override
   void dispose() {
-    super.dispose();
     controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
   }
 
   @override
@@ -157,7 +165,9 @@ class ImageViewerPageState extends State<ImageViewerPage> {
     if (url.isEmpty || Uri.tryParse(url) == null) return null;
     String? path = Uri.tryParse(url)?.path.toLowerCase();
     if (path == null) return null;
-    return path.substring(path.lastIndexOf("."));
+    final dot = path.lastIndexOf('.');
+    if (!PlatformX.isHarmonyOS) return path.substring(dot);
+    return dot > path.lastIndexOf('/') ? path.substring(dot) : null;
   }
 
   Future<void> saveImage(BuildContext context) async {
@@ -176,7 +186,11 @@ class ImageViewerPageState extends State<ImageViewerPage> {
           (_guessExtensionNameFromUrl(_imageList[showIndex].hdUrl) ?? ""));
       bool result = false;
       try {
-        await Gal.putImage(tempFileWithExtName.absolute.path);
+        if (PlatformX.isHarmonyOS) {
+          if (!await HarmonyPlatform.saveImage(tempFileWithExtName.path)) return;
+        } else {
+          await Gal.putImage(tempFileWithExtName.absolute.path);
+        }
         result = true;
       } catch (_) {}
       if (!context.mounted) return;
@@ -229,6 +243,47 @@ class ImageViewerPageState extends State<ImageViewerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final gallery = NotificationListener<ImageLoadNotification>(
+          onNotification: (ImageLoadNotification notification) {
+            setState(() {
+              originalLoading[notification.imageInfo] =
+                  notification.originalLoaded;
+              originalLoadFailError[notification.imageInfo] =
+                  notification.originalLoadError;
+            });
+            return true;
+          },
+          child: PhotoViewGestureDetectorScope(
+            axis: Axis.horizontal,
+            child: PageView.builder(
+              controller: controller,
+              dragStartBehavior: DragStartBehavior.down,
+              itemCount: _imageList.length,
+              itemBuilder: (BuildContext context, int page) {
+                return ImageViewerBodyView(
+                  imageInfo: _imageList[page],
+                  heroTag: _initInfo == _imageList[page] ? heroTag : null,
+                  onToggleControls: PlatformX.isHarmonyOS ? () => setState(() => _controlsVisible = !_controlsVisible) : null,
+                );
+              },
+              onPageChanged: (int pageIndex) {
+                setState(() {
+                  showIndex = pageIndex;
+                });
+                if (showIndex == _imageList.length - 1 &&
+                    _imageLoader != null &&
+                    !nextPageLoading) {
+                  nextPageLoading = true;
+                  _imageLoader!.call(context, lastIndex + 1).then((value) {
+                    if (value != null && mounted) setState(() { lastIndex++; _imageList.addAll(value); });
+                  }, onError: (Object e, StackTrace st) {}).whenComplete(() {
+                    nextPageLoading = false;
+                  });
+                }
+              },
+            ),
+          ),
+        );
     return KeyboardListener(
       focusNode: _focusNode,
       autofocus: true,
@@ -242,7 +297,7 @@ class ImageViewerPageState extends State<ImageViewerPage> {
           controller.jumpToPage(++showIndex);
         }
       },
-      child: PlatformScaffold(
+      child: PlatformX.isHarmonyOS ? _harmonyGallery(context, gallery) : PlatformScaffold(
         iosContentBottomPadding: false,
         iosContentPadding: true,
         appBar: PlatformAppBarX(
@@ -255,7 +310,8 @@ class ImageViewerPageState extends State<ImageViewerPage> {
                 padding: EdgeInsets.zero,
                 icon: PlatformCircularProgressIndicator(
                   material: (_, __) => MaterialProgressIndicatorData(
-                      color: Theme.of(context).colorScheme.surface),
+                    color: Theme.of(context).colorScheme.surface,
+                  ),
                 ),
               )
             ] else if (originalLoadFailError[_imageList[showIndex]] !=
@@ -286,55 +342,50 @@ class ImageViewerPageState extends State<ImageViewerPage> {
             ]
           ],
         ),
-        body: NotificationListener<ImageLoadNotification>(
-          onNotification: (ImageLoadNotification notification) {
-            setState(() {
-              originalLoading[notification.imageInfo] =
-                  notification.originalLoaded;
-              originalLoadFailError[notification.imageInfo] =
-                  notification.originalLoadError;
-            });
-            return true;
-          },
-          child: PhotoViewGestureDetectorScope(
-            axis: Axis.horizontal,
-            child: PageView.builder(
-              controller: controller,
-              dragStartBehavior: DragStartBehavior.down,
-              itemCount: _imageList.length,
-              itemBuilder: (BuildContext context, int page) {
-                return ImageViewerBodyView(
-                  imageInfo: _imageList[page],
-                  heroTag: _initInfo == _imageList[page] ? heroTag : null,
-                );
-              },
-              onPageChanged: (int pageIndex) {
-                setState(() {
-                  showIndex = pageIndex;
-                });
-                if (showIndex == _imageList.length - 1 &&
-                    _imageLoader != null &&
-                    !nextPageLoading) {
-                  _imageLoader?.call(context, ++lastIndex).then((value) {
-                    if (value != null) setState(() => _imageList.addAll(value));
-                  }, onError: (e, st) {}).whenComplete(() {
-                    nextPageLoading = false;
-                  });
-                }
-              },
-            ),
-          ),
-        ),
+        body: gallery,
       ),
     );
   }
+  Widget _harmonyGallery(BuildContext context, Widget gallery) {
+    final strings = S.of(context);
+    final info = _imageList[showIndex];
+    final busy = originalLoading[info] != false;
+    final error = originalLoadFailError[info];
+    final theme = HarmonyDesign.apply(ThemeData.dark());
+    return AnnotatedRegion<SystemUiOverlayStyle>(value: SystemUiOverlayStyle.light,
+      child: Theme(data: theme, child: Scaffold(backgroundColor: Colors.black, body: Stack(fit: StackFit.expand, children: [
+        gallery,
+        if (_controlsVisible) SafeArea(child: Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              HarmonyGlass(child: IconButton(tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                icon: const Icon(Icons.arrow_back_rounded), onPressed: () => Navigator.maybePop(context))),
+              const Spacer(),
+              if (_imageList.length > 1) HarmonyGlass(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Text('${showIndex + 1} / ${_imageList.length}'))),
+            ]),
+            const Spacer(),
+            Align(alignment: Alignment.bottomCenter, child: HarmonyGlass(child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2), child: busy
+                ? const Padding(padding: EdgeInsets.all(10), child: SizedBox.square(dimension: 20, child: DanxiLoading(size: 20)))
+                : error != null ? TextButton.icon(onPressed: () => Noticing.showNotice(context, error,
+                    title: strings.fatal_error, useSnackBar: false), icon: const Icon(Icons.info_outline), label: Text(strings.error_detail))
+                : Wrap(spacing: 10, children: [
+                    TextButton.icon(onPressed: () => shareImage(context), icon: const Icon(Icons.share_outlined), label: Text(strings.share)),
+                    TextButton.icon(onPressed: () => saveImage(context), icon: const Icon(Icons.download_outlined), label: Text(strings.harmony_save_image)),
+                  ])))),
+          ]))),
+      ]))));
+  }
+
 }
 
 class ImageViewerBodyView extends StatefulWidget {
   final ImageUrlInfo imageInfo;
   final Object? heroTag;
+  final VoidCallback? onToggleControls;
 
-  const ImageViewerBodyView({super.key, required this.imageInfo, this.heroTag});
+  const ImageViewerBodyView({super.key, required this.imageInfo, this.heroTag, this.onToggleControls});
 
   @override
   ImageViewerBodyViewState createState() => ImageViewerBodyViewState();
@@ -346,12 +397,13 @@ class ImageViewerBodyViewState extends State<ImageViewerBodyView> {
   bool originalLoading = true;
 
   Future<void> cacheOriginalImage() async {
-    if (widget.imageInfo.thumbUrl == null) return;
+    if (!PlatformX.isHarmonyOS && widget.imageInfo.thumbUrl == null) return;
     try {
       await DefaultCacheManagerWithWebvpn()
           .getSingleFile(widget.imageInfo.hdUrl);
-      setState(() => originalLoading = false);
+      if (mounted) setState(() => originalLoading = false);
     } catch (e, st) {
+      if (!mounted) return;
       setState(() {
         originalLoading = false;
         originalLoadFailError = ErrorPageWidget.generateUserFriendlyDescription(
@@ -380,14 +432,18 @@ class ImageViewerBodyViewState extends State<ImageViewerBodyView> {
   Widget build(BuildContext context) {
     return PhotoView(
       gaplessPlayback: true,
+      onTapUp: widget.onToggleControls == null ? null : (_, __, ___) => widget.onToggleControls!(),
       heroAttributes: widget.heroTag != null
           ? PhotoViewHeroAttributes(
               tag: widget.heroTag!, transitionOnUserGestures: true)
           : null,
-      imageProvider: originalLoading
-          ? CachedNetworkImageProvider(safeShowingUrl)
-          : CachedNetworkImageProvider(widget.imageInfo.hdUrl),
-      backgroundDecoration: BoxDecoration(color: Theme.of(context).canvasColor),
+      imageProvider: CachedNetworkImageProvider(
+        originalLoading ? safeShowingUrl : widget.imageInfo.hdUrl,
+        cacheManager: PlatformX.isHarmonyOS
+            ? DefaultCacheManagerWithWebvpn()
+            : null,
+      ),
+      backgroundDecoration: BoxDecoration(color: PlatformX.isHarmonyOS ? Colors.black : Theme.of(context).canvasColor),
     );
   }
 }

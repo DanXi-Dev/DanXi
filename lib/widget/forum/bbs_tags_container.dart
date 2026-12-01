@@ -15,6 +15,10 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/model/forum/tag.dart';
 import 'package:dan_xi/widget/libraries/chip_widgets.dart';
@@ -33,10 +37,29 @@ class BBSTagsContainer extends StatefulWidget {
 
 class BBSTagsContainerState extends State<BBSTagsContainer> {
   final FocusNode _searchFocus = FocusNode();
+  final _query = TextEditingController();
   List<OTTag>? filteredTags;
 
   @override
+  void dispose() {
+    _searchFocus.dispose();
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      final query = _query.text.toLowerCase();
+      final tags = (widget.tags ?? []).where((tag) => tag.name?.toLowerCase().contains(query) == true);
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        HarmonySearchField(hint: S.of(context).search, controller: _query, focusNode: _searchFocus,
+          onChanged: (_) => setState(() {}), onClear: query.isEmpty ? null : () => setState(_query.clear)),
+        const SizedBox(height: 14), Wrap(runSpacing: 8, spacing: 6, children: [
+          for (final tag in tags) HarmonyLabel(Constant.withZwb(tag.name), tint: tag.color, onTap: () => widget.onTap?.call(tag)),
+        ]),
+      ]);
+    }
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTapDown: (_) {

@@ -22,11 +22,16 @@ import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/linkify_x.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:flutter/services.dart';
+import 'package:linkify/linkify.dart' as links;
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 
 /// Simple helper class to show a notice,
 /// like [SnackBar] on Material or a [CupertinoAlertDialog] on Cupertino.
 class Noticing {
+  static const _window = MethodChannel('com.fduhole.danxi/windowChrome');
+  static bool _plainText(String message) => links.linkify(message).every((part) => part is links.TextElement);
+
   static void showMaterialNotice(BuildContext context, String message,
       {String? confirmText,
       String? title,
@@ -47,6 +52,14 @@ class Noticing {
       bool? centerContent,
       List<CustomDialogActionItem> customActions = const []}) async {
     centerContent ??= !PlatformX.isMaterial(context);
+    if (PlatformX.isHarmonyOS && useSnackBar && customActions.isEmpty && message.length <= 72 && _plainText(message)) {
+      try {
+        await _window.invokeMethod<void>('toast', message);
+        return;
+      } on PlatformException { /* The local notice also works in an older window. */ }
+        on MissingPluginException { /* The local notice supplies feedback in previews. */ }
+      if (!context.mounted) return;
+    }
     if (PlatformX.isMaterial(context) && useSnackBar) {
       // Override Linkify's default text style.
       final bool isThemeDark = Theme.of(context).brightness == Brightness.dark;
@@ -198,6 +211,18 @@ class Noticing {
       String? title,
       bool isConfirmDestructive = false,
       bool? centerContent}) async {
+    if (PlatformX.isHarmonyOS && _plainText(message) && Theme.of(context).brightness == MediaQuery.platformBrightnessOf(context)) {
+      try {
+        return await _window.invokeMethod<bool>('confirm', <String>[
+          title ?? '', message, cancelText ?? S.of(context).cancel, confirmText ?? S.of(context).i_see,
+          isConfirmDestructive ? 'destructive' : 'normal',
+          (isConfirmDestructive ? Theme.of(context).colorScheme.error : Theme.of(context).colorScheme.primary).toARGB32().toString(),
+          Theme.of(context).colorScheme.primary.toARGB32().toString(),
+        ]);
+      } on PlatformException { /* Fall back to the app dialog. */ }
+        on MissingPluginException { /* Fall back to the app dialog. */ }
+      if (!context.mounted) return null;
+    }
     centerContent ??= !PlatformX.isMaterial(context);
     return await showPlatformDialog<bool>(
         context: context,

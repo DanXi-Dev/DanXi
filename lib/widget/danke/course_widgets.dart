@@ -18,6 +18,7 @@
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/danke/course_group.dart';
 import 'package:dan_xi/util/master_detail_view.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/libraries/chip_widgets.dart';
 import 'package:flutter/material.dart';
 
@@ -39,6 +40,31 @@ class CourseGroupCardWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      final strings = S.of(context);
+      final info = [
+        if (courseGroup.department?.isNotEmpty == true) courseGroup.department!,
+        if (courseGroup.code?.isNotEmpty == true) courseGroup.code!,
+        for (final credit in courseGroup.credits ?? const <double>[]) '${credit.toStringAsFixed(1)} ${strings.credits}',
+      ];
+      return Card(clipBehavior: Clip.antiAlias, child: InkWell(
+        onTap: () => smartNavigatorPush(context, '/danke/courseDetail', arguments: {'group_id': courseGroup.id}),
+        child: Padding(padding: const EdgeInsets.all(16), child: Row(children: [
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(courseGroup.name ?? courseGroup.getFullName(), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 5), Text(info.join('  ·  '), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            const SizedBox(height: 8), Row(children: [
+              Icon(Icons.book_outlined, size: 15, color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 4), Text('${courseGroup.courseCount ?? 0}', style: theme.textTheme.bodySmall),
+              const SizedBox(width: 14), Icon(Icons.chat_bubble_outline, size: 14, color: theme.colorScheme.onSurfaceVariant),
+              const SizedBox(width: 4), Text('${courseGroup.reviewCount ?? 0}', style: theme.textTheme.bodySmall),
+            ]),
+          ])),
+          Icon(Icons.chevron_right_rounded, color: theme.colorScheme.onSurfaceVariant),
+        ])),
+      ));
+    }
     // style of the card
     final TextStyle infoStyle =
         TextStyle(color: Theme.of(context).hintColor, fontSize: 12);

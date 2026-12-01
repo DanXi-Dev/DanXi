@@ -35,8 +35,14 @@ class OTTagSelector extends StatefulWidget {
   /// Note: The list itself will be replaced with new selected tags before calling [onChanged].
   final List<OTTag> initialTags;
   final VoidCallback? onChanged;
+  final bool autofocus;
 
-  const OTTagSelector({super.key, required this.initialTags, this.onChanged});
+  const OTTagSelector({
+    super.key,
+    required this.initialTags,
+    this.onChanged,
+    this.autofocus = true,
+  });
 
   @override
   OTTagSelectorState createState() => OTTagSelectorState();
@@ -56,12 +62,14 @@ class OTTagSelectorState extends State<OTTagSelector> {
                 children: [Text(S.of(context).no_data)],
               ),
           textFieldConfiguration: TextFieldConfiguration(
+            autofocus: widget.autofocus,
             decoration: InputDecoration(
               labelStyle: const TextStyle(fontSize: 12),
               labelText: S.of(context).select_tags,
             ),
           ),
           animationDuration: Duration.zero,
+          transitionBuilder: (_, _, child) => child,
           findSuggestions: (String filter) async {
             _allTags ??= await ForumRepository.getInstance().loadTags();
             return _allTags!
@@ -91,7 +99,10 @@ class OTTagSelectorState extends State<OTTagSelector> {
                         fontWeight: FontWeight.w300),
                     backgroundColor: Theme.of(context).colorScheme.secondary),
               ),
-          customChipBuilder: PlatformX.isCupertino(context)
+          customChipBuilder: PlatformX.isHarmonyOS ? (tag, onDelete) => InputChip(
+              label: Text(tag.name ?? ''), onDeleted: onDelete,
+              deleteIcon: const Icon(Icons.close_rounded, size: 16), backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+              shape: const StadiumBorder(), side: BorderSide.none) : PlatformX.isCupertino(context)
               ? (tag, onDelete) {
                   return Padding(
                     padding: const EdgeInsets.only(top: 8),

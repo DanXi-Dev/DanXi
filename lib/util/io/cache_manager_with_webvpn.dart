@@ -15,7 +15,10 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'dart:io';
+
 import 'package:dan_xi/util/io/dio_utils.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/webvpn_proxy.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -33,18 +36,48 @@ class HttpFileServiceWithWebvpn extends FileService {
   Future<FileServiceResponse> get(String url,
       {Map<String, String>? headers}) async {
     final options = RequestOptions(
-        path: url,
-        method: "GET",
-        headers: headers,
-        responseType: ResponseType.bytes);
+        path: url, method: 'GET', headers: headers, responseType: ResponseType.bytes);
     final res = await WebvpnProxy.requestWithProxy(_dio, options);
-    final byteStream = ByteStream.fromBytes(res.data!);
+    return HttpGetResponse(StreamedResponse(ByteStream.fromBytes(res.data!), res.statusCode!,
+        contentLength: int.tryParse(res.headers[Headers.contentLengthHeader]?.first ?? ''),
+        headers: headers ?? {}, isRedirect: res.isRedirect));
+  }
+}
 
-    return HttpGetResponse(StreamedResponse(byteStream, res.statusCode!,
-        contentLength:
-            int.tryParse(res.headers[Headers.contentLengthHeader]?.first ?? ""),
-        headers: headers ?? {},
-        isRedirect: res.isRedirect));
+class _HarmonyFileServiceWithWebvpn extends HttpFileServiceWithWebvpn {
+  @override
+  Future<FileServiceResponse> get(
+    String url, {
+    Map<String, String>? headers,
+  }) async {
+    final options = RequestOptions(
+      path: url,
+      method: 'GET',
+      headers: headers,
+      responseType: ResponseType.stream,
+      validateStatus: (status) =>
+          status == HttpStatus.notModified ||
+          (status != null && status >= 200 && status < 300),
+    );
+    final res = await WebvpnProxy.requestWithProxy<ResponseBody>(_dio, options);
+    final body = res.data!;
+    final status = res.statusCode!;
+    final savesFile = status == HttpStatus.ok || status == HttpStatus.accepted;
+    if (!savesFile) await body.stream.listen(null).cancel();
+
+    return HttpGetResponse(
+      StreamedResponse(
+        savesFile ? body.stream : const Stream.empty(),
+        status,
+        contentLength: int.tryParse(
+          res.headers.value(Headers.contentLengthHeader) ?? '',
+        ),
+        headers: res.headers.map.map(
+          (key, values) => MapEntry(key, values.join(', ')),
+        ),
+        isRedirect: res.isRedirect,
+      ),
+    );
   }
 }
 
@@ -61,6 +94,52 @@ class DefaultCacheManagerWithWebvpn extends CacheManager
     return _instance;
   }
 
-  DefaultCacheManagerWithWebvpn._()
-      : super(Config(key, fileService: HttpFileServiceWithWebvpn()));
+  DefaultCacheManagerWithWebvpn._() : super(_configuration());
+
+  static Config _configuration() {
+    if (!PlatformX.isHarmonyOS) return Config(key, fileService: HttpFileServiceWithWebvpn());
+
+    final files = IOFileSystem(key);
+    return Config(
+      key,
+      stalePeriod: const Duration(days: 7),
+      maxNrOfCacheObjects: 96,
+      fileSystem: files,
+      repo: _HarmonyImageCacheRepository(key, files),
+      fileService: _HarmonyFileServiceWithWebvpn(),
+    );
+  }
+}
+
+class _HarmonyImageCacheRepository extends JsonCacheInfoRepository {
+  _HarmonyImageCacheRepository(String key, this._files)
+    : super(databaseName: key);
+
+  static const _maximumBytes = 32 << 20;
+  final IOFileSystem _files;
+
+  @override
+  Future<List<CacheObject>> getObjectsOverCapacity(int capacity) async {
+    final newestFirst = await getAllObjects()
+      ..sort((a, b) => b.touched!.compareTo(a.touched!));
+    final remove = <CacheObject>[];
+    var kept = 0;
+    var usedBytes = 0;
+    for (final entry in newestFirst) {
+      if (kept >= capacity) {
+        remove.add(entry);
+        continue;
+      }
+      final length =
+          entry.length ??
+          (await (await _files.createFile(entry.relativePath)).stat()).size;
+      if (length <= 0 || usedBytes + length > _maximumBytes) {
+        remove.add(entry);
+      } else {
+        usedBytes += length;
+        kept++;
+      }
+    }
+    return remove;
+  }
 }

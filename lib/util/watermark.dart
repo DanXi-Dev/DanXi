@@ -20,6 +20,17 @@ import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/forum/flutter_watermark_widget.dart';
 import 'package:flutter/material.dart';
 
+TextStyle _watermarkTextStyle(bool dark) {
+  final settings = SettingsProvider.getInstance();
+  return TextStyle(
+    color: Color(
+      dark ? settings.darkWatermarkColor : settings.lightWatermarkColor,
+    ),
+    fontSize: 48,
+    decoration: TextDecoration.none,
+  );
+}
+
 /// A reference-counted full-screen watermark that shows user ID overlay on the screen.
 class Watermark {
   static OverlayEntry? overlayEntry;
@@ -51,15 +62,7 @@ class Watermark {
         builder: (context) => FullScreenWatermark(
               rowCount: rowCount,
               columnCount: columnCount,
-              textStyle: textStyle ??
-                  TextStyle(
-                      color: PlatformX.isDarkMode
-                          ? Color(
-                              SettingsProvider.getInstance().darkWatermarkColor)
-                          : Color(SettingsProvider.getInstance()
-                              .lightWatermarkColor),
-                      fontSize: 48,
-                      decoration: TextDecoration.none),
+              textStyle: textStyle ?? _watermarkTextStyle(PlatformX.isDarkMode),
             ));
 
     overlayState.insert(overlayEntry!);
@@ -67,8 +70,7 @@ class Watermark {
   }
 }
 
-/// A state widget that shows a full-screen watermark when the child widget is shown,
-/// and removes the watermark when the child widget is destroyed.
+/// Shows the forum account watermark while the child is displayed.
 ///
 /// You can use the [withWatermarkRegion] extension method to wrap a widget with a watermark region.
 class WatermarkRegion extends StatefulWidget {
@@ -80,20 +82,44 @@ class WatermarkRegion extends StatefulWidget {
 }
 
 class _WatermarkRegionState extends State<WatermarkRegion> {
+  bool _hasOverlay = false;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
+    if (PlatformX.isHarmonyOS) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       Watermark.addWatermark(context);
+      _hasOverlay = true;
     });
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    if (!PlatformX.isHarmonyOS) return widget.child;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        widget.child,
+        Positioned.fill(
+          child: ExcludeSemantics(
+            child: FullScreenWatermark(
+              rowCount: 4,
+              columnCount: 8,
+              textStyle: _watermarkTextStyle(
+                Theme.of(context).brightness == Brightness.dark,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   @override
   void dispose() {
-    Watermark.remove();
+    if (_hasOverlay) Watermark.remove();
     super.dispose();
   }
 }

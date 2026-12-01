@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:danxi_icon_background",
+    "foreground": "$media:danxi_icon_foreground"
+  }
+}

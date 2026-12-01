@@ -30,6 +30,10 @@ class OTMessage {
   String? time_created;
   bool? has_read;
 
+  // The server calls an update to a subscribed thread "favorite".
+  bool get isDiscussionUpdate =>
+      code == 'favorite' || code == 'subscription' || code == 'reply' || code == 'mention';
+
   /// This can be anything, in json format
   Map<String, dynamic>? data;
 

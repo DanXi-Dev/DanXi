@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "复旦校园助手"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "复旦校园助手"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "旦挞"
+    },
+    {
+      "name": "shortcut_fudan_qr",
+      "value": "复旦码"
+    },
+    { "name": "widget_timetable_title", "value": "今日课程" },
+    { "name": "widget_timetable_description", "value": "在桌面查看上课时间和教室" },
+    { "name": "widget_timetable_empty", "value": "今天无课" },
+    { "name": "widget_timetable_sync", "value": "打开旦挞同步课表" }
+  ]
+}

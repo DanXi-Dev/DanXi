@@ -64,13 +64,13 @@ class TimeTableRepository extends BaseRepositoryWithDio {
   }
 
   /// Load all semesters and their start dates
-  Future<SemesterBundle> loadSemestersForTimeTable() async {
+  Future<SemesterBundle> loadSemestersForTimeTable({bool useCalendarDates = false}) async {
     final options = RequestOptions(
       method: "GET",
       path: TIMETABLE_URL,
     );
     return FudanSession.request(options, (res) {
-      return _parseSemesters(res.data!);
+      return _parseSemesters(res.data!, useCalendarDates: useCalendarDates);
     });
   }
 
@@ -106,14 +106,25 @@ class TimeTableRepository extends BaseRepositoryWithDio {
 
     SemesterInfoWithStartDate semesterInfo =
         await getAppropriateSemesterInfo(semesterId, startDate);
+    return fetchSemesterTable(
+      semesterInfo.semesterId!,
+      semesterInfo.startDate,
+      onResponse: () => SettingsProvider.getInstance().timetableLastUpdated = DateTime.now(),
+    );
+  }
+
+  Future<TimeTable> fetchSemesterTable(
+    String semesterId,
+    DateTime? startDate, {
+    void Function()? onResponse,
+  }) {
     final options = RequestOptions(
       method: "GET",
-      path: TIMETABLE_DATA_URL.replaceAll("{sem_id}", semesterInfo.semesterId!),
+      path: TIMETABLE_DATA_URL.replaceAll("{sem_id}", semesterId),
     );
     return FudanSession.request(options, (res) {
-      SettingsProvider.getInstance().timetableLastUpdated = DateTime.now();
-      return TimeTable.fromJWGLJson(
-          semesterInfo.startDate ?? TimeTable.defaultStartDate, res.data!);
+      onResponse?.call();
+      return TimeTable.fromJWGLJson(startDate ?? TimeTable.defaultStartDate, res.data!);
     });
   }
 
@@ -129,7 +140,7 @@ class TimeTableRepository extends BaseRepositoryWithDio {
   }
 
   /// Parse all semesters and their start dates
-  SemesterBundle _parseSemesters(String semesterHtml) {
+  SemesterBundle _parseSemesters(String semesterHtml, {bool useCalendarDates = false}) {
     final semestersRegex =
         RegExp(r'var semesters = JSON\.parse\(([\s\S]*?)\);');
     final semestersMatch = semestersRegex.firstMatch(semesterHtml);
@@ -148,7 +159,7 @@ class TimeTableRepository extends BaseRepositoryWithDio {
         DateTime? startDate = DateTime.tryParse(
           element['startDate'] ?? '',
         );
-        if (startDate != null) {
+        if (startDate != null && (!useCalendarDates || startDate.weekday == DateTime.sunday)) {
           // Start date at JWGL is Sunday, we need to add one day to make it Monday.
           startDate = startDate.add(Duration(days: 1));
         }
@@ -160,7 +171,11 @@ class TimeTableRepository extends BaseRepositoryWithDio {
     }
     if (sems.isEmpty) throw "Retrieval failed";
 
-    String defaultSemesterId = _parseDefaultSemesterId(semesterHtml);
+    // The existing picker uses the first row. The HarmonyOS picker follows the
+    // calendar and uses the server-selected row when no start dates are known.
+    final defaultSemesterId = useCalendarDates
+        ? _calendarSemesterId(semesterHtml) ?? sems.first.semesterId
+        : _parseDefaultSemesterId(semesterHtml);
 
     return SemesterBundle(
       sems,
@@ -191,6 +206,13 @@ class TimeTableRepository extends BaseRepositoryWithDio {
     BeautifulSoup soup = BeautifulSoup(semesterHtml);
     final firstOption = soup.find('', selector: '#allSemesters option');
     return firstOption!['value']!;
+  }
+
+  String? _calendarSemesterId(String semesterHtml) {
+    final soup = BeautifulSoup(semesterHtml);
+    final option = soup.find('', selector: '#allSemesters option[selected]') ??
+        soup.find('', selector: '#allSemesters option');
+    return option?.getAttrValue('value');
   }
 
   SemesterInfoWithStartDate _parseDefaultSemesterInfo(String semesterHtml) {

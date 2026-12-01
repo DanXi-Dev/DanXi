@@ -16,6 +16,9 @@
  */
 
 import 'package:dan_xi/common/constant.dart';
+import 'package:dan_xi/model/campus_meter_reading.dart';
+import 'package:dan_xi/provider/settings_provider.dart';
+
 import 'package:dan_xi/feature/base_feature.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/person.dart';
@@ -34,6 +37,14 @@ class EcardBalanceFeature extends Feature {
 
   /// The card balance. (e.g. "12.31")
   String? _balance;
+  CampusMeterReading? reading;
+  @override
+  void initFeature() {
+    if (PlatformX.isHarmonyOS) {
+      reading ??= CampusMeterReading.read(SettingsProvider.getInstance().preferences, CampusMeter.balance, StateProvider.personInfo.value?.id);
+    }
+  }
+  CardRecord? get lastTransaction => _lastTransaction;
 
   /// User's card information.
   CardInfo? _cardInfo;
@@ -47,12 +58,14 @@ class EcardBalanceFeature extends Feature {
     _balance = _cardInfo!.cash;
 
     // If there's any transaction, we'll show it in the subtitle
-    if (_cardInfo!.records!.isNotEmpty) {
-      _lastTransaction = _cardInfo!.records!.first;
-    }
+    _lastTransaction = _cardInfo!.records?.firstOrNull;
     if (_balance == null) {
       status = ConnectionFailed(Exception('Balance is null'));
     } else {
+      if (PlatformX.isHarmonyOS && num.tryParse(_balance!) != null) {
+        reading = CampusMeterReading(_balance!, DateTime.now());
+        await reading!.save(SettingsProvider.getInstance().preferences, CampusMeter.balance, info?.id);
+      }
       status = const ConnectionDone();
     }
     notifyUpdate();
@@ -64,8 +77,7 @@ class EcardBalanceFeature extends Feature {
     // If user needs to refresh the data, [refreshSelf()] will be called on the whole page,
     // not just FeatureContainer. So the feature will be recreated then.
     if (status is ConnectionNone) {
-      _balance = "";
-      _loadCard(StateProvider.personInfo.value).catchError((error, stackTrace) {
+      loadRequest = _loadCard(StateProvider.personInfo.value).catchError((error, stackTrace) {
         status = ConnectionFailed(error, stackTrace);
         notifyUpdate();
       });
