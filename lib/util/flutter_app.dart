@@ -18,6 +18,9 @@
 import 'dart:io';
 
 import 'package:dan_xi/common/pubspec.yaml.g.dart';
+import 'package:dan_xi/model/person.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
+import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
 import 'package:dan_xi/repository/base_repository.dart';
 import 'package:dan_xi/repository/fdu/neo_login_tool.dart';
@@ -43,6 +46,12 @@ class FlutterApp {
   static Future<void> restartApp(BuildContext context) async {
     await BaseRepositoryWithDio.clearAllCookies();
     await FudanSession.clearSession();
+    if (PlatformX.isHarmonyOS) {
+      final prefs = SettingsProvider.getInstance().preferences;
+      if (prefs == null || !PersonInfo.verifySharedPreferences(prefs)) {
+        await HarmonyPlatform.updateTimetableWidget('{}').catchError((Object _) {});
+      }
+    }
     ForumRepository.getInstance().clearCache();
     if (!context.mounted) return;
     StateProvider.initialize(context);
@@ -52,6 +61,9 @@ class FlutterApp {
     Phoenix.rebirth(context);
   }
 
-  static String get versionName =>
+  static const harmonyVersionName = '1.0.0';
+  static const harmonyReleaseLabel = '${harmonyVersionName}（1）20261201';
+
+  static String get versionName => PlatformX.isHarmonyOS ? harmonyVersionName :
       "${Pubspec.version.major}.${Pubspec.version.minor}.${Pubspec.version.patch}";
 }

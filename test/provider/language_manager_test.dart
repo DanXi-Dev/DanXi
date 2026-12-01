@@ -2,6 +2,7 @@ import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/provider/language_manager.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -30,7 +31,12 @@ void main() {
         MaterialApp(
           locale: LanguageManager.toLocale(Language.SIMPLIFIED_CHINESE),
           supportedLocales: S.delegate.supportedLocales,
-          localizationsDelegates: const [S.delegate],
+          localizationsDelegates: const [
+            S.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
           home: Builder(
             builder: (context) {
               resolvedLocale = Localizations.localeOf(context);

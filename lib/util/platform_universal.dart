@@ -17,6 +17,7 @@
 
 import 'dart:io';
 
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:device_identity/device_identity.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -35,6 +36,7 @@ class PlatformX {
   static bool get isAndroid => !isWeb && Platform.isAndroid;
 
   static bool get isIOS => !isWeb && Platform.isIOS;
+  static bool get isHarmonyOS => HarmonyPlatform.isSupported;
 
   static bool get isFuchsia => !isWeb && Platform.isFuchsia;
 
@@ -44,13 +46,18 @@ class PlatformX {
 
   static bool get isWindows => !isWeb && Platform.isWindows;
 
-  static bool get isMobile => isAndroid || isIOS;
+  static bool get isMobile => isAndroid || isIOS || isHarmonyOS;
 
   static bool get isDesktop => !isMobile;
 
   static bool get isApplePlatform => isIOS || isMacOS;
 
   static Future<String> getUniqueDeviceId() async {
+    if (isHarmonyOS) {
+      const key = 'danxi-installation-id';
+      return await HarmonyPlatform.readSecret(key) ??
+          await HarmonyPlatform.createSecretIfAbsent(key, const Uuid().v4());
+    }
     String? deviceId;
     try {
       final deviceInfo = DeviceInfoPlugin();

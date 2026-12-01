@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'dart:io';
 
 import 'package:dan_xi/common/constant.dart';
@@ -46,6 +47,11 @@ import 'package:dan_xi/widget/forum/render/render_impl.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/image_picker_proxy.dart';
 import 'package:dan_xi/widget/libraries/material_x.dart';
+import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/platform/harmony/harmony_sheet.dart';
+import 'package:dan_xi/platform/harmony/harmony_menu.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:dan_xi/widget/libraries/with_scrollbar.dart';
 import 'package:flutter/cupertino.dart';
@@ -54,12 +60,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_email_sender/flutter_email_sender.dart';
 import 'package:flutter_layout_grid/flutter_layout_grid.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:in_app_review/in_app_review.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 Future<void> updateOTUserProfile(BuildContext context) async {
   try {
@@ -71,8 +78,12 @@ Future<void> updateOTUserProfile(BuildContext context) async {
   }
 }
 
+enum _SettingsSection { main, forum, about }
+
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key}) : section = _SettingsSection.main;
+  const SettingsPage._(this.section);
+  final _SettingsSection section;
 
   @override
   State<SettingsPage> createState() => SettingsPageState();
@@ -235,7 +246,7 @@ class SettingsPageState extends State<SettingsPage> {
 
   Future<void> _deleteAllDataAndExit() async {
     ProgressFuture progressDialog =
-        showProgressDialog(loadingText: S.of(context).logout, context: context);
+        showDanxiProgressDialog(loadingText: S.of(context).logout, context: context);
     try {
       await ForumRepository.getInstance().logout();
     } finally {
@@ -402,32 +413,61 @@ class SettingsPageState extends State<SettingsPage> {
     return list;
   }
 
+  Widget _group(String title, List<Widget> rows) {
+    if (!PlatformX.isHarmonyOS) return Card(child: Column(children: rows));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      HarmonySectionLabel(title),
+      HarmonyGroup(indent: 16, children: rows),
+    ]);
+  }
+
+  Widget _sectionLink(BuildContext context, _SettingsSection section, String title, IconData icon, {String? detail}) =>
+    _SettingsRow(leading: Icon(icon), title: Text(title), subtitle: detail == null ? null : Text(detail),
+      trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsPage._(section))));
+
   @override
   Widget build(BuildContext context) {
     final bool supportsDynamicColor = context.read<SettingsProvider>().supportsDynamicColor;
-    // Load preference fields
-    return PlatformScaffold(
-      appBar: PlatformAppBar(
-        title: Text(S.of(context).settings),
-      ),
-      body: SafeArea(
-        child: WithScrollbar(
-            controller: PrimaryScrollController.of(context),
-            child: RefreshIndicator(
-                edgeOffset: MediaQuery.of(context).padding.top,
-                color: Theme.of(context).colorScheme.secondary,
-                backgroundColor: DialogTheme.of(context).backgroundColor,
-                onRefresh: () async {
-                  HapticFeedback.mediumImpact();
-                  setState(() {});
-                },
-                child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: [
+    final strings = S.of(context);
+    final section = widget.section;
+    if (section != _SettingsSection.main) {
+      final forum = section == _SettingsSection.forum;
+      return Column(children: [
+        HarmonySheetHeader(title: forum ? strings.forum : strings.about,
+          back: () => Navigator.of(context).maybePop(), close: () => closeHarmonySheet(context)),
+        Expanded(child: ListView(padding: const EdgeInsets.only(bottom: 20),
+          children: [forum ? _buildForumSettingsCard(context) : _buildAboutCard(context)])),
+      ]);
+    }
+    final harmony = PlatformX.isHarmonyOS;
+    final proxyRow = _SettingsRow(
+      choices: _buildProxyList,
+      inlineValue: true,
+      title: Text(strings.proxy_setting),
+      subtitle: Text(context.select<SettingsProvider, String?>((s) => s.proxy) ?? strings.proxy_setting_unset),
+      leading: const Icon(Icons.network_ping),
+      enabled: !PlatformX.isWeb,
+      onTap: () {
+        HapticFeedbackUtil.light();
+        showPlatformModalSheet(
+          context: context,
+          builder: (sheet) => PlatformContextMenu(
+            actions: _buildProxyList(sheet),
+            cancelButton: CupertinoActionSheetAction(
+              child: Text(S.of(sheet).cancel),
+              onPressed: () => Navigator.of(sheet).pop(),
+            ),
+          ),
+        );
+      },
+    );
+    final list = ListView(
+      padding: PlatformX.isHarmonyOS ? const EdgeInsets.only(bottom: 20) : null,
+      physics: const AlwaysScrollableScrollPhysics(), children: [
                       //Account Selection
-                      Card(
-                        child: Column(children: [
-                          ListTile(
+                      _group(strings.harmony_account_campus, [
+                          _SettingsRow(
                             title: Text(S.of(context).account),
                             leading: PlatformX.isMaterial(context)
                                 ? const Icon(Icons.account_circle)
@@ -470,8 +510,8 @@ class SettingsPageState extends State<SettingsPage> {
                           ),
 
                           // Campus
-                          ListTile(
-                            title: Text(S.of(context).default_campus),
+                          _SettingsRow(
+                            choices: _buildCampusAreaList, inlineValue: true, title: Text(S.of(context).default_campus),
                             leading: PlatformX.isMaterial(context)
                                 ? const Icon(Icons.location_on)
                                 : const Icon(CupertinoIcons.location_fill),
@@ -491,14 +531,10 @@ class SettingsPageState extends State<SettingsPage> {
                                                     Navigator.of(sheetContext).pop())));
                               },
                           ),
-                        ]),
-                      ),
-                      // Accessibility
-                      Card(
-                        child: Column(
-                          children: [
-                            ListTile(
-                              title: Text(S.of(context).default_language),
+                      ]),
+                      _group(strings.harmony_appearance, [
+                            _SettingsRow(
+                              choices: _buildLanguageList, inlineValue: true, title: Text(S.of(context).default_language),
                               leading: PlatformX.isMaterial(context)
                                   ? const Icon(Icons.language)
                                   : const Icon(CupertinoIcons.globe),
@@ -523,7 +559,7 @@ class SettingsPageState extends State<SettingsPage> {
                               selector: (_, model) =>
                                   model.useAccessibilityColoring,
                               builder: (_, bool value, __) =>
-                                  SwitchListTile.adaptive(
+                                  PlatformSettingSwitch(
                                 title: Text(S.of(context).accessibility_coloring),
                                 subtitle: Text(
                                     S.of(context).high_contrast_color_description),
@@ -546,11 +582,13 @@ class SettingsPageState extends State<SettingsPage> {
 
                               // Conditionally build the ListTile for theme color
                               if (PlatformX.isMaterial(context)) {
-                                return ListTile(
+                                return _SettingsRow(
                                   title: Text(S.of(context).theme_color),
                                   subtitle: Text(
                                       S.of(context).theme_color_description),
                                   leading: const Icon(Icons.color_lens),
+                                  trailing: PlatformX.isHarmonyOS ? DecoratedBox(decoration: BoxDecoration(
+                                    shape: BoxShape.circle, color: Theme.of(context).colorScheme.primary), child: const SizedBox.square(dimension: 18)) : null,
                                   // Disable if following system palette
                                   enabled: !isFollowingSystemPalette,
                                   onTap: isFollowingSystemPalette
@@ -559,19 +597,15 @@ class SettingsPageState extends State<SettingsPage> {
                                           HapticFeedbackUtil.light();
                                           int initialColor = context.read<SettingsProvider>().primarySwatch;
 
-                                          MaterialColor? result =
-                                              await showPlatformDialog<MaterialColor?>(
-                                            context: context,
-                                            builder: (_) => SwatchPickerDialog(
-                                              initialSelectedColor: initialColor,
-                                            ),
-                                          );
-
-                                          if (result != null && mounted) {
+                                          Widget picker(BuildContext c) => SwatchPickerDialog(initialSelectedColor: initialColor);
+                                          final result = PlatformX.isHarmonyOS
+                                              ? await showHarmonySheet<MaterialColor>(context, picker)
+                                              : await showPlatformDialog<MaterialColor>(context: context, builder: picker);
+                                          if (result != null && context.mounted) {
                                             context
                                                 .read<SettingsProvider>()
-                                                .setPrimarySwatch(result.value);
-                                          } else {}
+                                                .setPrimarySwatch(result.toARGB32());
+                                          }
                                         },
                                 );
                               } else {
@@ -584,7 +618,7 @@ class SettingsPageState extends State<SettingsPage> {
                               Selector<SettingsProvider, bool>(
                                 selector: (_, settings) => settings.followSystemPalette,
                                 builder: (context, followSystemPaletteValue, _) {
-                                  return SwitchListTile.adaptive(
+                                  return PlatformSettingSwitch(
                                     title: Text(S.of(context).follow_system_palette),
                                     subtitle: Text(S.of(context).follow_system_palette_description),
                                     secondary: const Icon(Icons.palette_outlined),
@@ -597,8 +631,8 @@ class SettingsPageState extends State<SettingsPage> {
                                 },
                               ),
 
-                            ListTile(
-                              title: Text(S.of(context).theme),
+                            _SettingsRow(
+                              choices: _buildThemeList, inlineValue: true, title: Text(S.of(context).theme),
                               subtitle: Text(context
                                       .select<SettingsProvider, ThemeType>(
                                           (s) => s.themeType)
@@ -618,30 +652,10 @@ class SettingsPageState extends State<SettingsPage> {
                                                   Navigator.of(sheetContext).pop())));
                                                   },
                             ),
-                            ListTile(
-                              title: Text(S.of(context).proxy_setting),
-                              subtitle: Text(
-                                  context.select<SettingsProvider, String?>(
-                                          (s) => s.proxy) ??
-                                      S.of(context).proxy_setting_unset),
-                              leading: const Icon(Icons.network_ping),
-                              onTap: () {
-                                HapticFeedbackUtil.light();
-                                showPlatformModalSheet(
-                                    context: context,
-                                    builder: (BuildContext sheetContext) =>
-                                        PlatformContextMenu(
-                                            actions: _buildProxyList(sheetContext),
-                                            cancelButton: CupertinoActionSheetAction(
-                                                child: Text(S.of(sheetContext).cancel),
-                                                onPressed: () =>
-                                                    Navigator.of(sheetContext).pop())));
-                              },
-                              enabled: !PlatformX.isWeb,
-                            ),
+                            if (!harmony) proxyRow,
                             if (context.select<SettingsProvider, bool>(
                                 (value) => value.hiddenNotifications.isNotEmpty))
-                              ListTile(
+                              _SettingsRow(
                                 title:
                                 Text(S.of(context).show_hidden_notifications),
                                 subtitle: Text(S
@@ -655,7 +669,7 @@ class SettingsPageState extends State<SettingsPage> {
                                         .hiddenNotifications = [];
                                       }
                               ),
-                            SwitchListTile.adaptive(
+                            PlatformSettingSwitch(
                               title: Text(S.of(context).haptic_feedback),
                               subtitle: Text(S.of(context).haptic_feedback_description),
                               secondary: PlatformX.isMaterial(context)
@@ -670,11 +684,14 @@ class SettingsPageState extends State<SettingsPage> {
                                 }
                               },
                             ),
+                      ]),
+                      _group(strings.harmony_network, [
+                            if (harmony) proxyRow,
                             ValueListenableBuilder<PersonInfo?>(
                               valueListenable: StateProvider.personInfo,
                               builder: (context, personInfo, __) {
                                 final isVisitor = (personInfo == null);
-                                return SwitchListTile.adaptive(
+                                return PlatformSettingSwitch(
                                   title: Text(S.of(context).use_webvpn_title),
                                   secondary: const Icon(Icons.network_cell),
                                   subtitle: Text(S.of(context).use_webvpn_description),
@@ -691,12 +708,10 @@ class SettingsPageState extends State<SettingsPage> {
                                 );
                               },
                             )
-                          ],
-                        ),
-                      ),
+                      ]),
                       if (PlatformX.isWindows)
                         Card(
-                          child: SwitchListTile.adaptive(
+                          child: PlatformSettingSwitch(
                               title: Text(S.of(context).windows_auto_start_title),
                               secondary: const Icon(Icons.settings_power),
                               subtitle: Text(
@@ -718,11 +733,17 @@ class SettingsPageState extends State<SettingsPage> {
                         ),
 
                       // FDUHOLE
-                      _buildForumSettingsCard(context),
-                      if (PlatformX.isDebugMode(context))
+                      if (PlatformX.isHarmonyOS)
+                        HarmonyGroup(indent: 16, children: [
+                          _sectionLink(context, _SettingsSection.forum, strings.forum, Icons.forum_outlined,
+                            detail: context.watch<ForumProvider>().userInfo?.user_id?.toString()),
+                          _sectionLink(context, _SettingsSection.about, strings.about, Icons.info_outline_rounded),
+                        ])
+                      else _buildForumSettingsCard(context),
+                      if (!PlatformX.isHarmonyOS && PlatformX.isDebugMode(context))
                         //Theme Selection
                         Card(
-                          child: ListTile(
+                          child: _SettingsRow(
                             title: Text(S.of(context).theme),
                             leading: PlatformX.isMaterial(context)
                                 ? const Icon(Icons.color_lens)
@@ -737,9 +758,9 @@ class SettingsPageState extends State<SettingsPage> {
                                     .changeToMaterialPlatform(),
                           ),
                         ),
-                      if (PlatformX.isDebugMode(context))
+                      if (PlatformX.isHarmonyOS ? SettingsProvider.getInstance().debugMode : PlatformX.isDebugMode(context))
                         Card(
-                            child: ListTile(
+                            child: _SettingsRow(
                                 title: const Text("Fancy Watermark"),
                                 leading: const Icon(Icons.numbers),
                                 subtitle: const Text(
@@ -765,31 +786,29 @@ class SettingsPageState extends State<SettingsPage> {
                                 })),
 
                   // About
-                  _buildAboutCard(context)
-                ]))),
-      ),
-    );
+                  if (!PlatformX.isHarmonyOS) _buildAboutCard(context)
+    ]);
+    if (PlatformX.isHarmonyOS) return Column(children: [
+      HarmonySheetHeader(title: strings.settings, close: () => closeHarmonySheet(context)),
+      Expanded(child: list),
+    ]);
+    return PlatformScaffold(appBar: PlatformAppBarX(title: Text(strings.settings)),
+      body: SafeArea(child: WithScrollbar(controller: PrimaryScrollController.of(context),
+        child: DanxiRefresh(edgeOffset: MediaQuery.paddingOf(context).top,
+          color: Theme.of(context).colorScheme.secondary, backgroundColor: DialogTheme.of(context).backgroundColor,
+          onRefresh: () async { HapticFeedback.mediumImpact(); setState(() {}); }, child: list))));
+
   }
 
   Widget _buildForumSettingsCard(BuildContext context) {
-    return Card(
-      child: Column(
-        children: [
-          ExpansionTileX(
-            leading: Icon(PlatformIcons(context).accountCircle),
-            title: Text(S.of(context).forum),
-            subtitle: Text(context.read<ForumProvider>().isUserInitialized
-                ? S.of(context).forum_user_id(
-                    context.read<ForumProvider>().userInfo!.user_id ?? "null")
-                : S.of(context).not_logged_in),
-            children: [
+    final rows = <Widget>[
               if (context.watch<ForumProvider>().isUserInitialized) ...[
                 FutureWidget<OTUser?>(
                   future: ForumRepository.getInstance().getUserProfile(),
                   successBuilder:
                       (BuildContext context, AsyncSnapshot<OTUser?> snapshot) =>
-                          ListTile(
-                    title: Text(S.of(context).forum_nsfw_behavior),
+                          _SettingsRow(
+                    choices: _buildFoldBehaviorList, inlineValue: true, title: Text(S.of(context).forum_nsfw_behavior),
                     leading: PlatformX.isMaterial(context)
                         ? const Icon(Icons.hide_image)
                         : const Icon(CupertinoIcons.eye_slash),
@@ -810,7 +829,7 @@ class SettingsPageState extends State<SettingsPage> {
                               ));
                     },
                   ),
-                  errorBuilder: (context, error, stackTrace) => ListTile(
+                  errorBuilder: (context, error, stackTrace) => _SettingsRow(
                     title: Text(S.of(context).forum_nsfw_behavior),
                     leading: PlatformX.isMaterial(context)
                         ? const Icon(Icons.hide_image)
@@ -821,7 +840,7 @@ class SettingsPageState extends State<SettingsPage> {
                       setState(() {});
                     }
                   ),
-                  loadingBuilder: (context) => ListTile(
+                  loadingBuilder: (context) => _SettingsRow(
                     title: Text(S.of(context).forum_nsfw_behavior),
                     leading: PlatformX.isMaterial(context)
                         ? const Icon(Icons.hide_image)
@@ -835,7 +854,7 @@ class SettingsPageState extends State<SettingsPage> {
                 ),
                 OTNotificationSettingsTile(onSettingsUpdate: () => setState(() {})),
                 Selector<SettingsProvider, bool>(
-                    builder: (_, bool value, __) => SwitchListTile.adaptive(
+                    builder: (_, bool value, __) => PlatformSettingSwitch(
                           title: Text(S.of(context).forum_show_banner),
                           secondary: const Icon(Icons.campaign),
                           subtitle:
@@ -849,7 +868,7 @@ class SettingsPageState extends State<SettingsPage> {
                         ),
                     selector: (_, model) => model.isBannerEnabled),
                 Selector<SettingsProvider, bool>(
-                    builder: (_, bool value, __) => SwitchListTile.adaptive(
+                    builder: (_, bool value, __) => PlatformSettingSwitch(
                           title: Text(S.of(context).ai_summary_enable),
                           secondary: const Icon(Icons.auto_awesome),
                           subtitle:
@@ -863,7 +882,7 @@ class SettingsPageState extends State<SettingsPage> {
                         ),
                     selector: (_, model) => model.isAiSummaryEnabled),
                 Selector<SettingsProvider, bool>(
-                    builder: (_, bool value, __) => SwitchListTile.adaptive(
+                    builder: (_, bool value, __) => PlatformSettingSwitch(
                           title: Text(S.of(context).forum_clean_mode),
                           secondary: const Icon(Icons.ac_unit),
                           subtitle:
@@ -880,7 +899,7 @@ class SettingsPageState extends State<SettingsPage> {
                     selector: (_, model) => model.cleanMode),
                 if (SettingsProvider.getInstance().tagSuggestionAvailable) ...[
                   Selector<SettingsProvider, bool>(
-                      builder: (_, bool value, __) => SwitchListTile.adaptive(
+                      builder: (_, bool value, __) => PlatformSettingSwitch(
                           title: Text(S.of(context).recommended_tags),
                           secondary: const Icon(Icons.recommend),
                           subtitle:
@@ -902,7 +921,7 @@ class SettingsPageState extends State<SettingsPage> {
                           }),
                       selector: (_, model) => model.isTagSuggestionEnabled),
                 ] else
-                  ListTile(
+                  _SettingsRow(
                     title: Text(S.of(context).recommended_tags),
                     leading: const Icon(Icons.recommend),
                     subtitle: Text(S.of(context).unavailable),
@@ -913,7 +932,7 @@ class SettingsPageState extends State<SettingsPage> {
                         message: S.of(context).recommended_tags_description);
                         },
                   ),
-                ListTile(
+                _SettingsRow(
                   leading: Icon(PlatformIcons(context).tag),
                   title: Text(S.of(context).forum_hidden_tags),
                   subtitle: Text(S.of(context).forum_hidden_tags_description),
@@ -923,7 +942,7 @@ class SettingsPageState extends State<SettingsPage> {
                     forumPageKey.currentState?.setState(() {});
                   },
                 ),
-                ListTile(
+                _SettingsRow(
                   leading: Icon(PlatformIcons(context).photoLibrary),
                   title: Text(S.of(context).background_image),
                   subtitle: Text(S.of(context).background_image_description),
@@ -964,7 +983,7 @@ class SettingsPageState extends State<SettingsPage> {
                   },
                 ),
                 // Clear Cache
-                ListTile(
+                _SettingsRow(
                   leading: Icon(PlatformIcons(context).settings),
                   title: Text(S.of(context).clear_cache),
                   subtitle: Text(_clearCacheSubtitle ??
@@ -977,8 +996,8 @@ class SettingsPageState extends State<SettingsPage> {
                     });
                   },
                 ),
-                if (PlatformX.isDebugMode(context))
-                  ListTile(
+                if (PlatformX.isHarmonyOS ? SettingsProvider.getInstance().debugMode : PlatformX.isDebugMode(context))
+                  _SettingsRow(
                       leading: const Icon(Icons.speed),
                       title: const Text("Light Rendering"),
                       subtitle: const Text(
@@ -990,7 +1009,7 @@ class SettingsPageState extends State<SettingsPage> {
                             !SettingsProvider.getInstance()
                                 .isMarkdownRenderingEnabled;
                       }),
-                ListTile(
+                _SettingsRow(
                   leading: null,
                   title: Text(S.of(context).modify_password),
                   onTap: () {
@@ -999,7 +1018,7 @@ class SettingsPageState extends State<SettingsPage> {
                       Constant.FORUM_FORGOT_PASSWORD_URL, context);
                       }
                 ),
-                ListTile(
+                _SettingsRow(
                   leading: null,
                   title: Text(S.of(context).list_my_posts),
                   onTap: () {
@@ -1009,7 +1028,7 @@ class SettingsPageState extends State<SettingsPage> {
                       forcePushOnMainNavigator: true);
                       }
                 ),
-                ListTile(
+                _SettingsRow(
                   leading: null,
                   title: Text(S.of(context).list_my_replies),
                   onTap: () {
@@ -1019,7 +1038,7 @@ class SettingsPageState extends State<SettingsPage> {
                       forcePushOnMainNavigator: true);
                       }
                 ),
-                ListTile(
+                _SettingsRow(
                   leading: null,
                   title: Text(S.of(context).list_view_history),
                   onTap: () {
@@ -1029,7 +1048,7 @@ class SettingsPageState extends State<SettingsPage> {
                       forcePushOnMainNavigator: true);
                       }
                 ),
-                ListTile(
+                _SettingsRow(
                   leading: null,
                   title: Text(S.of(context).list_my_punishments),
                   onTap: () {
@@ -1039,7 +1058,7 @@ class SettingsPageState extends State<SettingsPage> {
                       }
                 ),
               ],
-              ListTile(
+              _SettingsRow(
                 leading: null,
                 title: context.read<ForumProvider>().isUserInitialized
                     ? Text(
@@ -1073,7 +1092,7 @@ class SettingsPageState extends State<SettingsPage> {
                       true) {
                         HapticFeedbackUtil.heavy();
                     if (!mounted) return;
-                    ProgressFuture progressDialog = showProgressDialog(
+                    ProgressFuture progressDialog = showDanxiProgressDialog(
                         loadingText: S.of(context).logout, context: context);
                     try {
                       await ForumRepository.getInstance().logout();
@@ -1089,7 +1108,19 @@ class SettingsPageState extends State<SettingsPage> {
                   }
                 },
               ),
-            ],
+    ];
+    if (PlatformX.isHarmonyOS) return HarmonyGroup(indent: 16, children: rows);
+    return Card(
+      child: Column(
+        children: [
+          ExpansionTileX(
+            leading: Icon(PlatformIcons(context).accountCircle),
+            title: Text(S.of(context).forum),
+            subtitle: Text(context.read<ForumProvider>().isUserInitialized
+                ? S.of(context).forum_user_id(
+                    context.read<ForumProvider>().userInfo!.user_id ?? "null")
+                : S.of(context).not_logged_in),
+            children: rows,
           ),
         ],
       ),
@@ -1100,7 +1131,7 @@ class SettingsPageState extends State<SettingsPage> {
 
   Future _showCleanModeGuideDialog() => showPlatformDialog(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => PlatformAlertDialog(
             title: Text(S.of(dialogContext).forum_clean_mode),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1132,8 +1163,92 @@ class SettingsPageState extends State<SettingsPage> {
             ],
           ));
 
-  Card _buildAboutCard(BuildContext context) {
+  Future<void> _contactDevelopers(BuildContext context) async {
+                        HapticFeedbackUtil.light();
+                        bool? sendEmail = await Noticing.showConfirmationDialog(
+                            context,
+                            S
+                                .of(context)
+                                .our_email_is(S.of(context).feedback_email),
+                            confirmText: S.of(context).send_email,
+                            cancelText: S.of(context).i_see,
+                            title: S.of(context).contact_us);
+                        if (sendEmail == true && mounted) {
+                          if (PlatformX.isHarmonyOS) {
+                            final strings = S.of(context);
+                            final emailUri = Uri(
+                              scheme: 'mailto',
+                              path: strings.feedback_email,
+                              query: 'subject=${Uri.encodeComponent(strings.app_feedback)}',
+                            );
+                            bool opened = false;
+                            try {
+                              opened = await launchUrl(emailUri);
+                            } on PlatformException {
+                              // Keep the address available when a mail app cannot open.
+                            }
+                            if (!opened && context.mounted) {
+                              await Clipboard.setData(
+                                  ClipboardData(text: strings.feedback_email));
+                              if (context.mounted) {
+                                Noticing.showNotice(context, strings.feedback_email);
+                              }
+                            }
+                            return;
+                          }
+                          final Email email = Email(
+                            body: '',
+                            subject: S.of(context).app_feedback,
+                            recipients: [S.of(context).feedback_email],
+                            isHTML: false,
+                          );
+                          if (!mounted) return;
+                          await FlutterEmailSender.send(email);
+                        }
+
+  }
+
+  Widget _buildAboutCard(BuildContext context) {
     final inAppReview = InAppReview.instance;
+    if (PlatformX.isHarmonyOS) {
+      final strings = S.of(context);
+      final theme = Theme.of(context);
+      Widget action(String title, IconData icon, VoidCallback open) => _SettingsRow(leading: Icon(icon), title: Text(title),
+        trailing: const Icon(Icons.chevron_right_rounded, size: 18), onTap: open);
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(padding: const EdgeInsets.fromLTRB(20, 14, 20, 18), child: Row(children: [
+          ClipRRect(borderRadius: BorderRadius.circular(17), child: Image.asset('assets/graphics/danxi_icon.png', width: 64, height: 64)),
+          const SizedBox(width: 14), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(strings.harmony_app_title, style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
+            SelectableText('${strings.version} ${FlutterApp.harmonyReleaseLabel}', style: theme.textTheme.bodySmall),
+          ])),
+        ])),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: Text(strings.app_description)),
+        HarmonySectionLabel(strings.terms_and_conditions_title),
+        HarmonyGroup(indent: 16, children: [
+          action(strings.app_user_agreement, Icons.article_outlined, () => BrowserUtil.openUrl(Constant.APP_USER_AGREEMENT_URL, context)),
+          action(strings.app_privacy_policy, Icons.privacy_tip_outlined, () => BrowserUtil.openUrl(Constant.APP_PRIVACY_POLICY_URL, context)),
+          action(strings.open_source_software_licenses, Icons.description_outlined, () => smartNavigatorPush(context, '/about/openLicense', arguments: {'items': _LICENSE_ITEMS})),
+        ]),
+        HarmonyGroup(indent: 16, children: [
+          action(strings.project_page, Icons.code_rounded, () => BrowserUtil.openUrl(strings.project_url, context)),
+          action(strings.contact_us, Icons.mail_outline_rounded, () => _contactDevelopers(context)),
+          action(strings.diagnostic_information, Icons.monitor_heart_outlined, () => smartNavigatorPush(context, '/diagnose')),
+          FutureBuilder<bool>(future: inAppReview.isAvailable(), builder: (_, snapshot) => snapshot.data == true
+            ? action(strings.rate, Icons.star_outline_rounded, () => inAppReview.openStoreListing()) : const SizedBox.shrink()),
+        ]),
+        HarmonySectionLabel(strings.authors),
+        HarmonyGroup(indent: 64, children: [for (final person in Constant.getDevelopers(context)) _SettingsRow(
+          leading: CircleAvatar(radius: 17, backgroundImage: AssetImage(person.imageUrl)),
+          title: Text(person.name), onTap: () => BrowserUtil.openUrl(person.url, context),
+          trailing: const Icon(Icons.chevron_right_rounded, size: 18))]),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: Text(strings.author_descriptor, style: theme.textTheme.bodySmall)),
+        HarmonySectionLabel(strings.acknowledgements),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8), child: PostRenderWidget(
+          render: kMarkdownRenderFactory(null), content: strings.acknowledgements_markdown, hasBackgroundImage: false,
+          onTapLink: (url) => BrowserUtil.openUrl(url!, context))),
+      ]);
+    }
     final Color originalDividerColor = Theme.of(context).dividerColor;
     final double avatarSize =
         (ViewportUtils.getMainNavigatorWidth(context) - 120) / 8;
@@ -1144,7 +1259,7 @@ class SettingsPageState extends State<SettingsPage> {
         .copyWith(color: Theme.of(context).colorScheme.secondary);
 
     final developersIcons = Constant.getDevelopers(context)
-        .map((e) => ListTile(
+        .map((e) => _SettingsRow(
               minLeadingWidth: 0,
               contentPadding: EdgeInsets.zero,
               leading: Container(
@@ -1162,14 +1277,7 @@ class SettingsPageState extends State<SettingsPage> {
                 }
             ))
         .toList();
-    return Card(
-        child: ExpansionTileX(
-            maintainState: true,
-            leading: PlatformX.isMaterial(context)
-                ? const Icon(Icons.info)
-                : const Icon(CupertinoIcons.info_circle),
-            title: Text(S.of(context).about),
-            children: <Widget>[
+    final rows = <Widget>[
           Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1298,27 +1406,7 @@ class SettingsPageState extends State<SettingsPage> {
                     const SizedBox(width: 8),
                     TextButton(
                       child: Text(S.of(context).contact_us),
-                      onPressed: () async {
-                        HapticFeedbackUtil.light();
-                        bool? sendEmail = await Noticing.showConfirmationDialog(
-                            context,
-                            S
-                                .of(context)
-                                .our_email_is(S.of(context).feedback_email),
-                            confirmText: S.of(context).send_email,
-                            cancelText: S.of(context).i_see,
-                            title: S.of(context).contact_us);
-                        if (sendEmail == true && mounted) {
-                          final Email email = Email(
-                            body: '',
-                            subject: S.of(context).app_feedback,
-                            recipients: [S.of(context).feedback_email],
-                            isHTML: false,
-                          );
-                          if (!mounted) return;
-                          await FlutterEmailSender.send(email);
-                        }
-                      },
+                      onPressed: () => _contactDevelopers(context),
                     ),
                     const SizedBox(width: 8),
                     TextButton(
@@ -1342,7 +1430,58 @@ class SettingsPageState extends State<SettingsPage> {
               ),
             ],
           ),
-        ]));
+    ];
+    return Card(
+        child: ExpansionTileX(
+            maintainState: true,
+            leading: PlatformX.isMaterial(context)
+                ? const Icon(Icons.info)
+                : const Icon(CupertinoIcons.info_circle),
+            title: Text(S.of(context).about),
+            children: rows));
+  }
+}
+
+/// Settings retain their descriptive text and expose concise values at the trailing edge.
+class _SettingsRow extends ListTile {
+  const _SettingsRow({super.leading, super.title, super.subtitle, super.trailing, super.onTap,
+    super.enabled, super.contentPadding, super.minLeadingWidth, this.inlineValue = false, this.choices});
+  final List<Widget> Function(BuildContext)? choices;
+  final bool inlineValue;
+  @override
+  Widget build(BuildContext context) {
+    if (!PlatformX.isHarmonyOS) return super.build(context);
+    final theme = Theme.of(context);
+    final value = subtitle;
+    final detail = DefaultTextStyle(style: theme.textTheme.bodyMedium!.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      child: value ?? const SizedBox.shrink());
+    late BuildContext anchor;
+    Future<void> choose() async {
+      HapticFeedbackUtil.light();
+      final current = value is Text ? value.data : null;
+      final rows = choices!(anchor).whereType<PlatformContextMenuItem>();
+      final selected = await showHarmonyMenu<PlatformContextMenuItem>(anchor, [
+        for (final row in rows) if (row.child case Text(data: final String label))
+          HarmonyMenuItem(row, label, checked: label == current, enabled: row.onPressed != null),
+      ]);
+      if (context.mounted) selected?.onPressed?.call();
+    }
+    return ListTile(
+      enabled: enabled, onTap: choices != null && enabled ? choose : onTap, minTileHeight: 48,
+      leading: leading is CircleAvatar ? leading : null,
+      title: title,
+      subtitle: inlineValue ? null : value == null ? null : detail,
+      trailing: (onTap == null && trailing == null && !inlineValue) ? null : Builder(builder: (c) { anchor = c; return Row(
+        mainAxisSize: MainAxisSize.min, children: [
+          if (trailing != null && trailing is! Icon) trailing!,
+          if (inlineValue && value != null) ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .39),
+            child: detail),
+          if (onTap != null) Padding(padding: const EdgeInsetsDirectional.only(start: 4), child:
+            HarmonyGlyph(inlineValue ? HarmonySymbols.down : HarmonySymbols.next,
+              size: 14, color: theme.colorScheme.onSurfaceVariant)),
+        ]); }),
+    );
   }
 }
 
@@ -1382,7 +1521,7 @@ class _OTNotificationSettingsWidgetState
     getNotifyListNonNull() =>
         context.read<ForumProvider>().userInfo!.config!.notify!;
     for (var value in OTNotificationTypes.values) {
-      list.add(SwitchListTile.adaptive(
+      list.add(PlatformSettingSwitch(
           title: Text(value.displayTitle(context) ?? "null"),
           value: getNotifyListNonNull().contains(value.internalString()),
           onChanged: (newValue) {
@@ -1432,12 +1571,12 @@ class OTNotificationSettingsTile extends StatelessWidget {
         : const Icon(CupertinoIcons.bell);
 
     if (PlatformX.isApplePlatform || PlatformX.isAndroid) {
-      final loadingBuilder = (context) => ListTile(
+      final loadingBuilder = (context) => _SettingsRow(
           title: Text(S.of(context).notification_settings),
           leading: icon,
           subtitle: Text(S.of(context).loading),
           onTap: onSettingsUpdate);
-      final errorBuilder = (context, error, stackTrace) => ListTile(
+      final errorBuilder = (context, error, stackTrace) => _SettingsRow(
           title: Text(S.of(context).notification_settings),
           leading: icon,
           subtitle: Text(S.of(context).fatal_error),
@@ -1448,7 +1587,7 @@ class OTNotificationSettingsTile extends StatelessWidget {
               (BuildContext context, AsyncSnapshot<bool> permissionSnapshot) {
             if (permissionSnapshot.data == true) {
               if (!context.read<ForumProvider>().isUserInitialized) {
-                return ListTile(
+                return _SettingsRow(
                   title: Text(S.of(context).notification_settings),
                   leading: icon,
                   subtitle: Text(S.of(context).not_logged_in),
@@ -1459,7 +1598,7 @@ class OTNotificationSettingsTile extends StatelessWidget {
                 future: ForumRepository.getInstance().getUserProfile(),
                 successBuilder:
                     (BuildContext context, AsyncSnapshot<OTUser?> snapshot) =>
-                        ListTile(
+                        _SettingsRow(
                   title: Text(S.of(context).notification_settings),
                   leading: icon,
                   subtitle: Text(_generateNotificationSettingsSummary(
@@ -1483,7 +1622,7 @@ class OTNotificationSettingsTile extends StatelessWidget {
                 loadingBuilder: loadingBuilder,
               );
             } else {
-              return ListTile(
+              return _SettingsRow(
                   title: Text(S.of(context).notification_settings),
                   leading: icon,
                   subtitle: Text(S.of(context).unauthorized),
@@ -1499,7 +1638,7 @@ class OTNotificationSettingsTile extends StatelessWidget {
           errorBuilder: errorBuilder,
           loadingBuilder: loadingBuilder);
     } else {
-      return ListTile(
+      return _SettingsRow(
           title: Text(S.of(context).notification_settings),
           leading: icon,
           subtitle: Text(S.of(context).unsupported),

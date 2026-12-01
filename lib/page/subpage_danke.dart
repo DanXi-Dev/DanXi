@@ -15,9 +15,13 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_scroll.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/danke/course_review.dart';
 import 'package:dan_xi/page/platform_subpage.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/page/subpage_forum.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
@@ -43,10 +47,14 @@ class DankeSubPage extends PlatformSubpage<DankeSubPage> {
   const DankeSubPage({super.key});
 
   @override
+  bool get prominentHarmonyTitle => true;
+
+  @override
   Create<Widget> get title => (cxt) => Text(S.of(cxt).curriculum);
 
   @override
   void onFirstShownAsHomepage(BuildContext parentContext) {
+    if (PlatformX.isHarmonyOS) return;
     // Add watermark when first shown as homepage
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Watermark.addWatermark(parentContext);
@@ -56,6 +64,7 @@ class DankeSubPage extends PlatformSubpage<DankeSubPage> {
   @override
   void onViewStateChanged(BuildContext parentContext, SubpageViewState state) {
     super.onViewStateChanged(parentContext, state);
+    if (PlatformX.isHarmonyOS) return;
     switch (state) {
       case SubpageViewState.VISIBLE:
         // Subpage is always mounted even if it is invisible.
@@ -74,11 +83,24 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
   // When searching is idle, show random reviews
   bool idle = true;
   String searchText = '';
+  final _searchKey = GlobalKey<CourseSearchBarState>();
   CourseReview? _randomReview;
+  Future<CourseReview?>? _spotlight;
+
+  Future<void> _nextReview() async {
+    if (PlatformX.isHarmonyOS) {
+      final request = _loadRandomReview(forceRefetch: true);
+      setState(() => _spotlight = request);
+      await request.then<void>((_) {}, onError: (Object _) {});
+      return;
+    }
+    await _loadRandomReview(forceRefetch: true);
+    if (mounted) setState(() {});
+  }
 
   FileImage? _backgroundImage;
-  final GlobalKey<RefreshIndicatorState> indicatorKey =
-      GlobalKey<RefreshIndicatorState>();
+  final GlobalKey<DanxiRefreshState> indicatorKey =
+      GlobalKey<DanxiRefreshState>();
 
   @override
   Widget buildPage(BuildContext context) {
@@ -90,38 +112,24 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
           : BoxDecoration(
               image:
                   DecorationImage(image: _backgroundImage!, fit: BoxFit.cover)),
-      child: RefreshIndicator(
+      child: DanxiRefresh(
           key: indicatorKey,
-          edgeOffset: MediaQuery.of(context).padding.top,
+          edgeOffset: PlatformX.isHarmonyOS ? HarmonyScrollInsets.topOf(context) : MediaQuery.paddingOf(context).top,
           color: Theme.of(context).colorScheme.secondary,
           backgroundColor: DialogTheme.of(context).backgroundColor,
           onRefresh: () async {
-            HapticFeedback.mediumImpact();
-            await _loadRandomReview(forceRefetch: true);
-            setState(() {});
+            if (!PlatformX.isHarmonyOS) HapticFeedback.mediumImpact();
+            await _nextReview();
           },
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.start,
-            children: [
-              CourseSearchBar(
-                onSearch: (String text) {
-                  // Avoid unnecessary rebuilding
-                  if (text != searchText) {
-                    setState(
-                      () {
-                        idle = text.isEmpty;
-                        searchText = text;
-                      },
-                    );
-                  }
-                },
-              ),
-              Expanded(child: _buildPageContent(context)),
-            ],
-            // button
-          )),
+          child: PlatformX.isHarmonyOS ? _buildPageContent(context) : Column(children: [
+            _search(), Expanded(child: _buildPageContent(context)),
+          ])),
     );
   }
+
+  Widget _search() => CourseSearchBar(key: _searchKey, onSearch: (text) {
+    if (text != searchText) setState(() { idle = text.isEmpty; searchText = text; });
+  });
 
   Future<CourseReview?> _loadRandomReview({bool forceRefetch = false}) async {
     if (!context.read<ForumProvider>().isUserInitialized) {
@@ -141,9 +149,17 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
 
   Widget _buildPageContent(BuildContext context) {
     return idle
-        ? ListView(children: [
+        ? ListView(physics: const AlwaysScrollableScrollPhysics(),
+          padding: PlatformX.isHarmonyOS ? EdgeInsets.only(top: HarmonyScrollInsets.topOf(context), bottom: MediaQuery.paddingOf(context).bottom + 12) : null,
+          children: [
+            if (PlatformX.isHarmonyOS) _search(),
+            if (PlatformX.isHarmonyOS)
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: HarmonySectionHeading(S.of(context).harmony_review_spotlight,
+                  action: TextButton.icon(onPressed: _nextReview,
+                    icon: const Icon(Icons.refresh_rounded, size: 17), label: Text(S.of(context).harmony_another_review)))),
             FutureWidget<CourseReview?>(
-                future: _loadRandomReview(),
+                future: PlatformX.isHarmonyOS ? (_spotlight ??= _loadRandomReview()) : _loadRandomReview(),
                 successBuilder: (context, snapshot) => RandomReviewWidgets(
                     review: snapshot.data!,
                     onTap: () async => await smartNavigatorPush(
@@ -162,8 +178,9 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
                           onPressed: () async {
                             await smartNavigatorPush(context, "/bbs/login",
                                 arguments: {
-                                  "info": StateProvider.personInfo.value!
+                                  "info": StateProvider.personInfo.value
                                 });
+                            _spotlight = null;
                             onLogin();
                           },
                           child: Text(S.of(context).login),
@@ -173,13 +190,14 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
                   } else {
                     return ErrorPageWidget.buildWidget(context, snapshot.error,
                         stackTrace: snapshot.stackTrace,
-                        onTap: () => setState(() {}));
+                        onTap: () => setState(() => _spotlight = null));
                   }
                 },
                 loadingBuilder: Center(
-                  child: PlatformCircularProgressIndicator(),
+                  child: DanxiLoading(),
                 ))
           ])
-        : CourseListWidget(searchKeyword: searchText);
+        : CourseListWidget(searchKeyword: searchText, header: PlatformX.isHarmonyOS ? _search : null,
+            padding: PlatformX.isHarmonyOS ? EdgeInsets.only(top: HarmonyScrollInsets.topOf(context), bottom: MediaQuery.paddingOf(context).bottom + 12) : null);
   }
 }

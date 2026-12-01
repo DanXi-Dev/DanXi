@@ -27,11 +27,13 @@ class ReviewVoteWidget extends StatefulWidget {
       {super.key,
       required this.myVote,
       required this.reviewVote,
-      required this.reviewId});
+      required this.reviewId,
+      this.horizontal = false});
 
   final int reviewVote;
   final int myVote;
   final int reviewId;
+  final bool horizontal;
 
   @override
   // pass reviewTotalVote to _ReviewVoteWidgetState
@@ -56,6 +58,7 @@ class ReviewVoteWidgetState extends State<ReviewVoteWidget> {
   Future<void> vote(bool upVote) async {
     var newReview = await CurriculumBoardRepository.getInstance()
         .voteReview(_reviewId, upVote);
+    if (!mounted) return;
     setState(() {
       _reviewVote = newReview.remark!;
       _myVote = newReview.vote!;
@@ -63,12 +66,33 @@ class ReviewVoteWidgetState extends State<ReviewVoteWidget> {
   }
 
   void errorHandler(dynamic error, stackTrace) {
+    if (!mounted) return;
     Noticing.showNotice(context, error.toString(),
         title: S.of(context).operation_failed, useSnackBar: false);
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.horizontal) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            icon: Icon(Icons.thumb_up_outlined, size: 19,
+                color: _myVote > 0 ? colors.primary : colors.onSurfaceVariant),
+            onPressed: () => vote(_myVote >= 0).onError(errorHandler),
+          ),
+          Text('$_reviewVote', style: theme.textTheme.labelLarge),
+          IconButton(
+            icon: Icon(Icons.thumb_down_outlined, size: 19,
+                color: _myVote < 0 ? colors.error : colors.onSurfaceVariant),
+            onPressed: () => vote(_myVote > 0).onError(errorHandler),
+          ),
+        ],
+      );
+    }
     return SizedBox(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,

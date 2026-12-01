@@ -266,6 +266,18 @@ class SemesterInfo {
 
   SemesterInfo(this.semesterId, this.schoolYear, this.season);
 
+  factory SemesterInfo.fromJson(Map<String, dynamic> json) => SemesterInfo(
+    json['id'] as String,
+    json['schoolYear'] as String,
+    SemesterSeason.values.byName(json['season'] as String),
+  );
+
+  Map<String, String> toJson() => {
+    'id': semesterId,
+    'schoolYear': schoolYear,
+    'season': season.name,
+  };
+
   /// Example:
   ///
   /// {

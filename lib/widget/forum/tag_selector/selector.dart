@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/util/platform_universal.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'dart:math';
 
 import 'package:dan_xi/widget/forum/tag_selector/tag.dart';
@@ -111,6 +113,10 @@ class TagContainerState extends State<TagContainer> {
         tagList![widget.defaultChoice!].isSelected = true;
       }
     }
+    if (PlatformX.isHarmonyOS) {
+      return HarmonyFilters<Tag>(values: tagList ?? [], label: (tag) => tag.tagTitle ?? '',
+        selected: (tag) => tag.isSelected, choose: widget.enabled ? _choose : null, wrap: widget.wrapped);
+    }
     fillRandomColor = widget.fillRandomColor;
     fillRandomColor
         ? randomColorApplier()
@@ -188,6 +194,12 @@ class TagContainerState extends State<TagContainer> {
         // When [widget.enabled] is false, set [onSelected] to null so that this chip will act as disabled.
         onSelected: widget.enabled
             ? (bool newValue) {
+                _choose(data);
+              }
+            : null);
+  }
+
+  void _choose(Tag data) {
                 if (!widget.enabled) return;
                 if (data.isSelected && widget.singleChoice) return;
                 setState(() {
@@ -206,8 +218,6 @@ class TagContainerState extends State<TagContainer> {
                 if (data.isSelected && widget.onChoice != null) {
                   widget.onChoice!(data, selectedCategories);
                 }
-              }
-            : null);
   }
 
   int generateRandom(int old) {

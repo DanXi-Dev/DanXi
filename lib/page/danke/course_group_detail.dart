@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'dart:async';
 
 import 'package:dan_xi/common/constant.dart';
@@ -81,8 +83,8 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
   final PagedListViewController<CourseReview> _listViewController =
       PagedListViewController<CourseReview>();
 
-  final GlobalKey<RefreshIndicatorState> indicatorKey =
-      GlobalKey<RefreshIndicatorState>();
+  final GlobalKey<DanxiRefreshState> indicatorKey =
+      GlobalKey<DanxiRefreshState>();
 
   CourseReview? locateReview;
   Future<CourseGroup?>? _courseGroupFuture;
@@ -206,7 +208,7 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
     _courseGroupFuture ??= _fetchCourseGroup();
     _reviewListFuture ??= _loadContent();
 
-    return PlatformScaffold(
+    return PlatformReadingScaffold(
       iosContentPadding: false,
       iosContentBottomPadding: false,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -223,8 +225,10 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
                   ? const Icon(Icons.add)
                   : const Icon(CupertinoIcons.add),
               onPressed: () async {
+                final course = _courseGroup ?? await _courseGroupFuture;
+                if (course == null || !context.mounted) return;
                 if (await CourseReviewEditor.createNewPost(
-                    context, _courseGroup!)) {
+                    context, course)) {
                   refreshList(scrollToEnd: true);
                 }
               },
@@ -256,13 +260,13 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
           : BoxDecoration(
               image:
                   DecorationImage(image: _backgroundImage!, fit: BoxFit.cover)),
-      child: RefreshIndicator(
+      child: DanxiRefresh(
         key: indicatorKey,
         edgeOffset: MediaQuery.of(context).padding.top,
         color: Theme.of(context).colorScheme.secondary,
         backgroundColor: DialogTheme.of(context).backgroundColor,
         onRefresh: () async {
-          HapticFeedback.mediumImpact();
+          if (!PlatformX.isHarmonyOS) HapticFeedback.mediumImpact();
           // Refresh the list...
           await refreshList();
         },
@@ -305,7 +309,7 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
                 headBuilder: _buildHead,
                 loadingBuilder: (BuildContext context) => Container(
                   padding: const EdgeInsets.all(8),
-                  child: Center(child: PlatformCircularProgressIndicator()),
+                  child: Center(child: DanxiLoading()),
                 ),
                 emptyBuilder: (context) =>
                     Center(child: Text(S.of(context).no_course_review)),
@@ -322,7 +326,7 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
                     ErrorPageWidget.buildWidget(context, snapshot.error,
                         stackTrace: snapshot.stackTrace,
                         onTap: () => setState(() {})),
-            loadingBuilder: Center(child: PlatformCircularProgressIndicator())),
+            loadingBuilder: Center(child: DanxiLoading())),
       ),
     );
   }
@@ -340,6 +344,37 @@ class CourseGroupDetailState extends State<CourseGroupDetail> {
       FilterTag(wildCard, "*"),
       ...timeSet.map((e) => FilterTag(e, e))
     ];
+
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      final course = _courseGroup!;
+      final secondary = theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant);
+      Widget filter(String name, List<FilterTag<String>> options, String selected, FilterType type) {
+        return HarmonyChoice<String>(title: name, values: options.map((item) => item.filter).toList(),
+          value: selected, label: (value) => options.firstWhere((item) => item.filter == value).displayName,
+          select: (value) => RefreshFilterEvent(value, type).fire());
+      }
+      return Padding(padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (course.department?.isNotEmpty == true) Text(course.department!, style: secondary),
+          const SizedBox(height: 4),
+          Text(course.name ?? course.getFullName(), style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6), Text([
+            if (course.code?.isNotEmpty == true) course.code!,
+            for (final credit in course.credits ?? const <double>[]) '${credit.toStringAsFixed(1)} ${S.of(context).credits}',
+          ].join('  ·  '), style: secondary),
+          const SizedBox(height: 12),
+          Text('${S.of(context).curriculum_average_rating}  ${averageOverallLevel >= 0 && averageOverallLevel < overallWord.length ? overallWord[averageOverallLevel] : S.of(context).curriculum_unknown_rating}',
+            style: theme.textTheme.titleSmall),
+          const SizedBox(height: 12), const Divider(),
+          Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: filter(S.of(context).course_teacher_name, teacherList, teacherFilter, FilterType.TEACHER_FILTER)),
+            const SizedBox(width: 8),
+            Expanded(child: filter(S.of(context).course_schedule, timeList, timeFilter, FilterType.TIME_FILTER)),
+          ])),
+        ]));
+    }
 
     return Card(
         color: Theme.of(context).cardTheme.color?.withValues(alpha: 0.8),

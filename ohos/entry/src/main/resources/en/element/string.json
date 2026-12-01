@@ -1,0 +1,12 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Fudan campus assistant" },
+    { "name": "EntryAbility_desc", "value": "Fudan campus assistant" },
+    { "name": "EntryAbility_label", "value": "Danta" },
+    { "name": "shortcut_fudan_qr", "value": "Fudan Code" },
+    { "name": "widget_timetable_title", "value": "Today's classes" },
+    { "name": "widget_timetable_description", "value": "Class times and rooms on your home screen" },
+    { "name": "widget_timetable_empty", "value": "No classes today" },
+    { "name": "widget_timetable_sync", "value": "Open Danta to sync" }
+  ]
+}

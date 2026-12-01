@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
 import 'package:dan_xi/repository/fdu/uis_login_tool.dart';
@@ -168,6 +169,20 @@ class ErrorPageWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      return Center(child: SingleChildScrollView(primary: false, padding: const EdgeInsets.all(16),
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 360), child: Column(mainAxisSize: MainAxisSize.min, children: [
+          icon ?? Icon(Icons.info_outline_rounded, color: theme.colorScheme.onSurfaceVariant, size: 30),
+          const SizedBox(height: 12), Text(errorMessage, textAlign: TextAlign.center, style: errorMessageTextStyle ?? theme.textTheme.bodyMedium),
+          if (buttonText.isNotEmpty || error != null) Padding(padding: const EdgeInsets.only(top: 12),
+            child: Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+              if (error != null) TextButton(child: Text(S.of(context).error_detail), onPressed: () => Noticing.showModalNotice(
+                context, title: S.of(context).error_detail, message: generateErrorDetails(error, trace), selectable: true)),
+              if (buttonText.isNotEmpty) FilledButton.tonal(onPressed: onTap, child: Text(buttonText)),
+            ])),
+        ]))));
+    }
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8.0),

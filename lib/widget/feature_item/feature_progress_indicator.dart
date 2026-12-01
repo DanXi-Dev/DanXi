@@ -15,11 +15,11 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'package:dan_xi/feature/base_feature.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/libraries/scale_transform.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 /// A slightly smaller version of [CircularProgressIndicator].
 ///
@@ -29,9 +29,10 @@ class FeatureProgressIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return const DanxiLoading(size: 20);
     return ScaleTransform(
       scale: PlatformX.isMaterial(context) ? 0.5 : 1.0,
-      child: PlatformCircularProgressIndicator(),
+      child: DanxiLoading(),
     );
   }
 }

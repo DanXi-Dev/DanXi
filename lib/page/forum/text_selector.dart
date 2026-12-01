@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/forum/post_render.dart';
@@ -50,10 +51,11 @@ class TextSelectorPageState extends State<TextSelectorPage> {
         appBar: PlatformAppBarX(
           title: Text(S.of(context).free_select),
         ),
-        body: PostRenderWidget(
+        body: Padding(padding: PlatformX.isHarmonyOS ? const EdgeInsets.fromLTRB(20, 12, 20, 12) : EdgeInsets.zero,
+          child: PostRenderWidget(
           render: kMarkdownSelectorRender,
           content: widget.arguments!['text'],
           hasBackgroundImage: false,
-        ));
+        )));
   }
 }

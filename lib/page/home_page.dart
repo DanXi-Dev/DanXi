@@ -17,6 +17,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
+
 import 'package:app_links/app_links.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/common/pubspec.yaml.g.dart';
@@ -25,6 +27,9 @@ import 'package:dan_xi/model/announcement.dart';
 import 'package:dan_xi/model/forum/hole.dart';
 import 'package:dan_xi/model/person.dart';
 import 'package:dan_xi/page/login_page.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
+import 'package:dan_xi/platform/harmony/harmony_chrome.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
 import 'package:dan_xi/page/platform_subpage.dart';
 import 'package:dan_xi/page/subpage_danke.dart';
 import 'package:dan_xi/page/subpage_dashboard.dart';
@@ -45,6 +50,7 @@ import 'package:dan_xi/util/noticing.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:dan_xi/util/stream_listener.dart';
+import 'package:dan_xi/util/watermark.dart';
 import 'package:dan_xi/util/haptic_feedback_util.dart';
 import 'package:dan_xi/widget/dialogs/login_dialog.dart';
 import 'package:dan_xi/widget/dialogs/qr_code_dialog.dart';
@@ -57,7 +63,8 @@ import 'package:dio5_log/overlay_draggable_button.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
+import 'package:dan_xi/platform/harmony/harmony_scroll.dart';
 import 'package:lazy_load_indexed_stack/lazy_load_indexed_stack.dart';
 import 'package:provider/provider.dart';
 import 'package:pub_semver/pub_semver.dart';
@@ -95,6 +102,9 @@ class HomePage extends StatefulWidget {
 class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final NoScreenshot _noScreenshot = NoScreenshot.instance;
   StreamSubscription<ScreenshotSnapshot>? _screenshotSubscription;
+  Timer? _forumInboxTimer;
+  StreamSubscription<void>? _harmonyCaptureSubscription;
+  StreamSubscription<void>? _harmonyPushSubscription;
 
   /// Listener to the failure of logging in caused by different reasons.
   ///
@@ -131,6 +141,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// The tab page index.
   final ValueNotifier<int> _pageIndex = ValueNotifier(0);
+  bool _openTimetableAfterLogin = false;
+  final _visitedHarmonyTabs = <Type>{};
+  final _harmonyTabContent = <Type, Widget>{};
+  DateTime? _lastHarmonyTabTap;
 
   /// List of all of the subpages. They will be displayed as tab pages.
   List<PlatformSubpage<dynamic>> _subpage = [];
@@ -152,6 +166,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (info != null)
         TimetableSubPage(key: timetablePageKey),
     ];
+    if (_pageIndex.value >= _subpage.length) _pageIndex.value = 0;
+    _harmonyTabContent.clear();
+    _visitedHarmonyTabs..clear()..add(_subpage[_pageIndex.value].runtimeType);
+    _lastHarmonyTabTap = null;
   }
 
   @override
@@ -164,8 +182,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _receivedIntentSubscription.cancel();
     _uniLinksSubscription.cancel();
     _screenshotSubscription?.cancel();
-    _noScreenshot.stopScreenshotListening();
-    _noScreenshot.stopScreenRecordingListening();
+    _forumInboxTimer?.cancel();
+    _harmonyCaptureSubscription?.cancel();
+    _harmonyPushSubscription?.cancel();
+    _pageIndex.dispose();
+    if (!PlatformX.isHarmonyOS) {
+      _noScreenshot.stopScreenshotListening();
+      _noScreenshot.stopScreenRecordingListening();
+    }
     super.dispose();
   }
 
@@ -222,9 +246,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _dealWithCredentialsInvalidException() async {
     if (!LoginDialog.dialogShown) {
       // In case that [_preferences] is still not initialized.
-      PersonInfo.removeFromSharedPreferences(
+      final cleared = PersonInfo.removeFromSharedPreferences(
           SettingsProvider.getInstance().preferences!);
-      FlutterApp.restartApp(context);
+      if (PlatformX.isHarmonyOS) {
+        await cleared;
+        if (mounted) await FlutterApp.restartApp(context);
+      } else {
+        unawaited(FlutterApp.restartApp(context));
+      }
     }
   }
 
@@ -242,10 +271,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final shouldContinue = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: Text(S.of(context).enhanced_auth_title),
-        content: Text(S.of(context).enhanced_auth_description),
-        actions: [
+      builder: (context) {
+        final title = Text(S.of(context).enhanced_auth_title);
+        final content = Text(S.of(context).enhanced_auth_description);
+        final actions = [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
             child: Text(S.of(context).cancel),
@@ -254,8 +283,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             onPressed: () => Navigator.of(context).pop(true),
             child: Text(S.of(context).enhanced_auth_continue),
           ),
-        ],
-      ),
+        ];
+        return PlatformX.isHarmonyOS
+            ? PlatformAlertDialog(title: title, content: content, actions: actions)
+            : AlertDialog(title: title, content: content, actions: actions);
+      },
     );
     if (shouldContinue != true) {
       neo.FudanSession.fail2FA(
@@ -266,49 +298,62 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     // Stage 2: Waiting dialog while the browser is open
     if (!mounted) {
+      if (PlatformX.isHarmonyOS) {
+        neo.FudanSession.fail2FA(
+            StateError('Authentication view was closed'), StackTrace.current);
+      }
       _is2FADialogShown = false;
       return;
     }
-    bool waitingDialogOpen = true;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        content: Row(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 16),
-            Expanded(child: Text(S.of(context).enhanced_auth_waiting)),
+    bool waitingDialogOpen = !PlatformX.isHarmonyOS;
+    if (waitingDialogOpen) {
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AlertDialog(
+          content: Row(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(width: 16),
+              Expanded(child: Text(S.of(context).enhanced_auth_waiting)),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                waitingDialogOpen = false;
+                neo.FudanSession.fail2FA(
+                    Exception('User cancelled authentication'),
+                    StackTrace.current);
+                Navigator.of(context, rootNavigator: true).pop();
+              },
+              child: Text(S.of(context).cancel),
+            ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              waitingDialogOpen = false;
-              neo.FudanSession.fail2FA(
-                  Exception('User cancelled authentication'),
-                  StackTrace.current);
-              Navigator.of(context, rootNavigator: true).pop();
-            },
-            child: Text(S.of(context).cancel),
-          ),
-        ],
-      ),
-    );
+      );
+    }
 
     try {
+      final browserEntry = PlatformX.isHarmonyOS ? e.browserEntry : e.loginUrl;
+      if (browserEntry == null) {
+        final error = StateError('Missing browser sign-in entry');
+        neo.FudanSession.fail2FA(error, StackTrace.current);
+        throw error;
+      }
       await BrowserUtil.openForAuthentication(
-          e.loginUrl.toString(), e.targetHost, context);
+          browserEntry.toString(), e.targetHost, context);
     } catch (_) {
       // Stage 3: Failure notice if the user closes the browser early or cancels
       if (mounted) {
         Noticing.showNotice(context, S.of(context).enhanced_auth_cancelled);
       }
+    } finally {
+      if (mounted && waitingDialogOpen) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      _is2FADialogShown = false;
     }
-    if (mounted && waitingDialogOpen) {
-      Navigator.of(context, rootNavigator: true).pop();
-    }
-    _is2FADialogShown = false;
   }
 
   /// Deal with bmob error (e.g. unable to obtain data in [AnnouncementRepository]).
@@ -340,7 +385,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _loadUserAgent().catchError((ignored) {});
       _loadCelebration().catchError((ignored, st) {});
     }, onError: (e) {
-      _dealWithBmobError();
+      if (mounted && !PlatformX.isHarmonyOS) _dealWithBmobError();
     });
   }
 
@@ -355,8 +400,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
+    if (PlatformX.isHarmonyOS) {
+      StateProvider.isForeground = state == AppLifecycleState.resumed;
+      if (state == AppLifecycleState.resumed) {
+        _startForumInbox();
+      } else {
+        _forumInboxTimer?.cancel();
+      }
+    }
     switch (state) {
       case AppLifecycleState.resumed:
+        if (HarmonyPlatform.pushEnabled) _refreshHarmonyPush();
         // After the app returns from the background,
         // refresh the homepage if it hasn't been refreshed for 30 minutes
         // to keep the data up-to-date.
@@ -371,7 +425,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         break;
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
-        unawaited(neo.FudanSession.forceSaveCookies());
+        final saving = neo.FudanSession.forceSaveCookies();
+        unawaited(PlatformX.isHarmonyOS ? saving.catchError((Object _) {}) : saving);
         break;
       case AppLifecycleState.detached:
       case AppLifecycleState.hidden:
@@ -431,16 +486,55 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// Deal with url_scheme.
   /// https://pub.dev/packages/uni_links
   Future<void> _initUniLinks() async {
-    Future<void> dealWithUri(Uri initialUri) async {
-      // jump to the corresponding page according to the uri pattern
-      if (initialUri.pathSegments.contains("hole")) {
-        await jumpToElements('hole', int.parse(initialUri.pathSegments[1]));
-      } else if (initialUri.pathSegments.contains("floor")) {
-        await jumpToElements('floor', int.parse(initialUri.pathSegments[1]));
-      } else {
-        Error error = ArgumentError(S.of(context).invalidUri);
-        throw error;
+    Future<void> dealWithUri(Uri uri) async {
+      if (!PlatformX.isHarmonyOS) {
+        if (uri.pathSegments.contains('hole')) {
+          await jumpToElements('hole', int.parse(uri.pathSegments[1]));
+        } else if (uri.pathSegments.contains('floor')) {
+          await jumpToElements('floor', int.parse(uri.pathSegments[1]));
+        } else {
+          throw ArgumentError(S.of(context).invalidUri);
+        }
+        return;
       }
+      if (!mounted) return;
+      if (uri.scheme == 'danxi') {
+        switch (uri.host) {
+          case 'fudan-qr':
+            if (StateProvider.personInfo.value != null) {
+              await QRHelper.showQRCode(context);
+            }
+            return;
+          case 'timetable':
+            if (StateProvider.isLoggedIn.value &&
+                StateProvider.personInfo.value != null) {
+              navigatorGlobalKey?.currentState?.popUntil((route) => route.isFirst);
+              _openTimetable();
+            } else {
+              _openTimetableAfterLogin = true;
+            }
+            return;
+          case 'messages':
+            if (StateProvider.isLoggedIn.value &&
+                SettingsProvider.getInstance().forumToken != null) {
+              await onTapNotification(context, null, null);
+            }
+            return;
+        }
+      }
+      final parts = [
+        if (uri.scheme == 'danxi' && uri.host.isNotEmpty) uri.host,
+        ...uri.pathSegments,
+      ];
+      final typeIndex = parts.indexWhere((part) => part == 'hole' || part == 'floor');
+      final id = typeIndex >= 0 && typeIndex + 1 < parts.length
+          ? int.tryParse(parts[typeIndex + 1])
+          : null;
+      if (id == null || id <= 0) {
+        await Noticing.showErrorDialog(context, ArgumentError(S.of(context).invalidUri));
+        return;
+      }
+      await jumpToElements(parts[typeIndex], id);
     }
 
     // fixme: uni_links *can* handle web, but our web version could have extra path
@@ -449,8 +543,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (PlatformX.isWeb) return;
 
     final appLinks = AppLinks();
-    Uri? initialUri = await appLinks.getInitialLink();
-    if (initialUri != null) await dealWithUri(initialUri);
+    // The HarmonyOS plugin emits the initial link with the first subscription.
+    if (!PlatformX.isHarmonyOS) {
+      final initialUri = await appLinks.getInitialLink();
+      if (initialUri != null) await dealWithUri(initialUri);
+    }
 
     _uniLinksSubscription.bindOnlyInvalid(
         appLinks.uriLinkStream.listen((Uri? uri) async {
@@ -543,6 +640,16 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _loginListener() {
     _rebuildPage();
+    if (_openTimetableAfterLogin &&
+        StateProvider.isLoggedIn.value &&
+        StateProvider.personInfo.value != null) {
+      _openTimetableAfterLogin = false;
+      _openTimetable();
+    }
+    if (PlatformX.isHarmonyOS) {
+      PlatformMasterDetailApp.showMainPaneFullWidth(
+          context, _subpage[_pageIndex.value] is TimetableSubPage);
+    }
     _subpage[_pageIndex.value].onFirstShownAsHomepage(context);
     refreshSelf();
   }
@@ -588,9 +695,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _initUniLinks();
 
     // Load the latest version, announcement & the start date of the following term.
-    _loadDataFromGithubRepo();
+    if (!PlatformX.isHarmonyOS) _loadDataFromGithubRepo();
     // Configure shortcut listeners on Android & iOS.
-    if (PlatformX.isMobile) {
+    if (PlatformX.isAndroid || PlatformX.isIOS) {
       quickActions.initialize((shortcutType) {
         if (shortcutType == 'action_qr_code' &&
             StateProvider.personInfo.value != null) {
@@ -606,7 +713,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _needSendToWatch = false;
     }
     // Add shortcuts on Android & iOS.
-    if (PlatformX.isMobile) {
+    if (PlatformX.isAndroid || PlatformX.isIOS) {
       quickActions.setShortcutItems(<ShortcutItem>[
         ShortcutItem(
             type: 'action_qr_code',
@@ -697,20 +804,65 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
     }
 
-    _screenshotSubscription =
-        _noScreenshot.screenshotStream.listen((snapshot) async {
-      if (snapshot.wasScreenshotTaken || snapshot.isScreenRecording) {
-        if (StateProvider.needScreenshotWarning &&
-            StateProvider.isForeground &&
-            !StateProvider.showingScreenshotWarning) {
-          StateProvider.showingScreenshotWarning = true;
-          await showScreenshotWarning(context);
-          StateProvider.showingScreenshotWarning = false;
+    if (PlatformX.isHarmonyOS) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _loadDataFromGithubRepo();
+        unawaited(HarmonyPlatform.removeDebugRuntimeFiles());
+        if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+          _startForumInbox();
         }
+      });
+      _harmonyCaptureSubscription = HarmonyPlatform.captureEvents.listen(
+        (_) => _warnOnCapture(),
+        onError: (Object error) => debugPrint('Screen capture events unavailable'),
+      );
+      if (HarmonyPlatform.pushEnabled) {
+        _harmonyPushSubscription = HarmonyPlatform.pushTokenChanges.listen(
+          (_) => _refreshHarmonyPush(),
+          onError: (Object _) {},
+        );
       }
-    });
-    _noScreenshot.startScreenshotListening();
-    _noScreenshot.startScreenRecordingListening();
+    } else {
+      _screenshotSubscription = _noScreenshot.screenshotStream.listen((snapshot) {
+        if (snapshot.wasScreenshotTaken || snapshot.isScreenRecording) {
+          unawaited(_warnOnCapture());
+        }
+      });
+      _noScreenshot.startScreenshotListening();
+      _noScreenshot.startScreenRecordingListening();
+    }
+  }
+
+  void _startForumInbox() {
+    _forumInboxTimer?.cancel();
+    void update() {
+      if (mounted && !SettingsProvider.getInstance().hideHole) {
+        unawaited(ForumRepository.getInstance().pollHarmonyInbox());
+      }
+    }
+    update();
+    _forumInboxTimer = Timer.periodic(const Duration(minutes: 1), (_) => update());
+  }
+
+  void _refreshHarmonyPush() {
+    unawaited(ForumRepository.getInstance()
+        .syncHarmonyPush()
+        .catchError((Object _) {}));
+  }
+
+  Future<void> _warnOnCapture() async {
+    if (mounted &&
+        StateProvider.needScreenshotWarning &&
+        StateProvider.isForeground &&
+        !StateProvider.showingScreenshotWarning) {
+      StateProvider.showingScreenshotWarning = true;
+      try {
+        await showScreenshotWarning(context);
+      } finally {
+        StateProvider.showingScreenshotWarning = false;
+      }
+    }
   }
 
   static dynamic showScreenshotWarning(BuildContext context) =>
@@ -727,33 +879,81 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       TestLifeCycle.onStart(context);
     }
 
-    StateProvider.isLoggedIn.value = SettingsProvider.getInstance().isLoggedIn;
+    final loggedIn = SettingsProvider.getInstance().isLoggedIn;
+    if (PlatformX.isHarmonyOS && StateProvider.isLoggedIn.value != loggedIn) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          StateProvider.isLoggedIn.value = SettingsProvider.getInstance().isLoggedIn;
+        }
+      });
+    } else {
+      StateProvider.isLoggedIn.value = loggedIn;
+    }
   }
 
-  Widget _buildBody(Widget title) {
+  void _openTimetable() {
+    final index = _subpage.indexWhere((page) => page is TimetableSubPage);
+    if (index >= 0) _selectTab(index);
+  }
+
+  void _selectTab(int index) {
+    final previousIndex = _pageIndex.value;
+    if (index >= _subpage.length) {
+      smartNavigatorPush(context, '/settings');
+      return;
+    }
+    final now = DateTime.now();
+    final lastTap = _lastHarmonyTabTap;
+    if (index == previousIndex) {
+      if (!PlatformX.isHarmonyOS || (lastTap != null &&
+          now.difference(lastTap) <= kDoubleTapTimeout)) {
+        _subpage[index].onDoubleTapOnTab();
+        _lastHarmonyTabTap = null;
+      } else {
+        _lastHarmonyTabTap = now;
+      }
+      return;
+    }
+    _lastHarmonyTabTap = null;
+    HapticFeedbackUtil.medium();
+    final previous = _subpage[previousIndex];
+    final selected = _subpage[index];
+    previous.onViewStateChanged(context, SubpageViewState.INVISIBLE);
+    selected.onViewStateChanged(context, SubpageViewState.VISIBLE);
+    if (PlatformX.isHarmonyOS) _visitedHarmonyTabs.add(selected.runtimeType);
+    _pageIndex.value = index;
+    if (PlatformX.isHarmonyOS) {
+      PlatformMasterDetailApp.showMainPaneFullWidth(
+          context, selected is TimetableSubPage);
+      if (selected is HomeSubpage) {
+        dashboardPageKey.currentState?.refreshTodayCourse();
+      }
+    }
+  }
+
+  Widget _buildHarmonyTab(PlatformSubpage<dynamic> page) {
+    if (!_visitedHarmonyTabs.contains(page.runtimeType)) {
+      return const SizedBox.shrink();
+    }
+    return _harmonyTabContent.putIfAbsent(
+      page.runtimeType,
+      () => page is ForumSubpage || page is DankeSubPage
+          ? page.withWatermarkRegion()
+          : page,
+    );
+  }
+
+  Widget _buildBody() {
     // Show debug button for [Dio].
-    if (PlatformX.isDebugMode(SettingsProvider.getInstance().preferences)) {
+    if (PlatformX.isHarmonyOS
+        ? SettingsProvider.getInstance().debugMode
+        : PlatformX.isDebugMode(SettingsProvider.getInstance().preferences)) {
       showDebugBtn(context, btnSize: 50);
     }
 
     PersonInfo? info = StateProvider.personInfo.value;
 
-    return MultiProvider(
-      providers: [ValueListenableProvider.value(value: _pageIndex)],
-      child: PageWithTab(
-        child: Consumer<int>(
-          builder: (BuildContext context, pageIndex, _) => PlatformScaffold(
-            body: LazyLoadIndexedStack(
-              index: pageIndex,
-              children: _subpage,
-            ),
-
-            // 2021-5-19 @w568w:
-            // Override the builder to prevent the repeatedly built states on iOS.
-            // I don't know why it works...
-            cupertinoTabChildBuilder: (_, index) => _subpage[index],
-            bottomNavBar: PlatformNavBarM3(
-              items: [
+    final items = <BottomNavigationBarItem>[
                 // Don't show Dashboard in visitor mode
                 if (info != null)
                   BottomNavigationBarItem(
@@ -790,25 +990,55 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         : const Icon(CupertinoIcons.gear_alt),
                     label: S.of(context).settings,
                   ),
+              ];
+
+    if (PlatformX.isHarmonyOS) {
+      return PageWithTab(
+        openTimetable: _openTimetable,
+        child: Scaffold(
+          extendBody: true,
+          body: ValueListenableBuilder<int>(
+            valueListenable: _pageIndex,
+            builder: (context, pageIndex, _) => IndexedStack(
+              index: pageIndex,
+              sizing: StackFit.expand,
+              children: [
+                for (final (i, page) in _subpage.indexed)
+                  TickerMode(
+                    key: ValueKey(page.runtimeType),
+                    enabled: i == pageIndex,
+                    child: _buildHarmonyTab(page),
+                  ),
               ],
+            ),
+          ),
+          bottomNavigationBar: ValueListenableBuilder<int>(
+            valueListenable: _pageIndex,
+            builder: (_, index, _) => _harmonyNavigation(context, items, index),
+          ),
+        ),
+      );
+    }
+
+    return MultiProvider(
+      providers: [ValueListenableProvider.value(value: _pageIndex)],
+      child: PageWithTab(
+        openTimetable: _openTimetable,
+        child: Consumer<int>(
+          builder: (BuildContext context, pageIndex, _) => PlatformScaffold(
+            body: LazyLoadIndexedStack(
+              index: pageIndex,
+              children: _subpage,
+            ),
+
+            // 2021-5-19 @w568w:
+            // Override the builder to prevent the repeatedly built states on iOS.
+            // I don't know why it works...
+            cupertinoTabChildBuilder: (_, index) => _subpage[index],
+            bottomNavBar: PlatformNavBarM3(
+              items: items,
               currentIndex: pageIndex,
-              itemChanged: (index) {
-                if (info == null && index >= _subpage.length) {
-                  smartNavigatorPush(context, '/settings');
-                  return;
-                }
-                if (index != pageIndex) {
-                  HapticFeedbackUtil.medium();
-                  // Dispatch [SubpageViewState] events.
-                  _subpage[pageIndex]
-                      .onViewStateChanged(context, SubpageViewState.INVISIBLE);
-                  _subpage[index]
-                      .onViewStateChanged(context, SubpageViewState.VISIBLE);
-                  _pageIndex.value = index;
-                } else {
-                  _subpage[index].onDoubleTapOnTab();
-                }
-              },
+              itemChanged: _selectTab,
             ),
           ),
         ),
@@ -816,14 +1046,27 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _harmonyNavigation(BuildContext context, List<BottomNavigationBarItem> items, int index) {
+    final inset = MediaQuery.viewPaddingOf(context).bottom;
+    if (MediaQuery.viewInsetsOf(context).bottom > 0) return const SizedBox.shrink();
+    return SizedBox(height: 68 + inset, child: Stack(fit: StackFit.expand, children: [
+      const Positioned.fill(
+        child: HarmonyBarBackdrop(atTop: false, feather: 26),
+      ),
+      Padding(padding: EdgeInsets.fromLTRB(12, 4, 12, 8 + inset),
+        child: Selector<ForumProvider, int>(selector: (_, forum) => forum.unreadCount,
+          builder: (_, count, __) => HarmonySystemTabs(
+            items: items, currentIndex: index, onSelected: _selectTab, unreadCount: count,
+            fallback: HarmonyNavigation(items: items, currentIndex: index, onSelected: _selectTab, unreadCount: count),
+          ))),
+    ]));
+  }
+
   @override
   Widget build(BuildContext context) {
-    Widget title = _subpage.isEmpty
-        ? Text(S.of(context).app_name)
-        : _subpage[_pageIndex.value].title.call(context);
     return !StateProvider.isLoggedIn.value || _subpage.isEmpty
-        ? LoginPage()
-        : _buildBody(title);
+        ? LoginPage(useHarmonyDesign: PlatformX.isHarmonyOS)
+        : _buildBody();
   }
 
   Future<void> _loadUpdate() async {
@@ -833,7 +1076,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
-    if (updateInfo.isAfter(Version.parse(Pubspec.version.canonical))) {
+    if (updateInfo.isAfter(Version.parse(PlatformX.isHarmonyOS ? FlutterApp.versionName : Pubspec.version.canonical))) {
       await showPlatformDialog(
           context: context,
           builder: (BuildContext context) => PlatformAlertDialog(

@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/person.dart';
@@ -35,7 +36,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -68,9 +69,8 @@ class LoginDialog extends HookConsumerWidget {
 
     final scrollController = PrimaryScrollController.of(context);
 
-    return AlertDialog(
-      title: Text(kUserGroupDescription[currentGroup.value]!(context)),
-      content: WithScrollbar(
+    final title = Text(kUserGroupDescription[currentGroup.value]!(context));
+    final content = WithScrollbar(
         controller: scrollController,
         child: SingleChildScrollView(
           child: Column(
@@ -93,7 +93,7 @@ class LoginDialog extends HookConsumerWidget {
                         : const Icon(CupertinoIcons.person_crop_circle)),
                 autofocus: true,
               ),
-              if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
+              if (PlatformX.isHarmonyOS) const SizedBox(height: 12) else if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
               TextField(
                 controller: pwdController,
                 enabled: true,
@@ -131,31 +131,32 @@ class LoginDialog extends HookConsumerWidget {
                               text: Constant.SUPPORT_QQ_GROUP))),
                     ]),
               ),
-              const SizedBox(height: 12),
-              //Legal
-              Text.rich(TextSpan(children: [
-                TextSpan(
-                  style: defaultText,
-                  text: S.of(context).terms_and_conditions_content,
-                ),
-                TextSpan(
-                    style: linkText,
-                    text: S.of(context).privacy_policy,
-                    recognizer: TapGestureRecognizer()
-                      ..onTap = () async {
-                        await BrowserUtil.openUrl(
-                            S.of(context).privacy_policy_url, context);
-                      }),
-                TextSpan(
-                  style: defaultText,
-                  text: S.of(context).terms_and_conditions_content_end,
-                ),
-              ])),
+              if (!PlatformX.isHarmonyOS) ...[
+                const SizedBox(height: 12),
+                Text.rich(TextSpan(children: [
+                  TextSpan(
+                    style: defaultText,
+                    text: S.of(context).terms_and_conditions_content,
+                  ),
+                  TextSpan(
+                      style: linkText,
+                      text: S.of(context).privacy_policy,
+                      recognizer: TapGestureRecognizer()
+                        ..onTap = () async {
+                          await BrowserUtil.openUrl(
+                              S.of(context).privacy_policy_url, context);
+                        }),
+                  TextSpan(
+                    style: defaultText,
+                    text: S.of(context).terms_and_conditions_content_end,
+                  ),
+                ])),
+              ],
             ],
           ),
         ),
-      ),
-      actions: [
+      );
+    final actions = [
         if (dismissible)
           TextButton(
               child: Text(S.of(context).cancel),
@@ -166,8 +167,10 @@ class LoginDialog extends HookConsumerWidget {
           onPressed: () => _executeLogin(context, nameController, pwdController, errorWidget, currentGroup.value),
           child: Text(S.of(context).login),
         ),
-      ],
-    );
+      ];
+    return PlatformX.isHarmonyOS
+        ? PlatformAlertDialog(title: title, content: content, actions: actions)
+        : AlertDialog(title: title, content: content, actions: actions);
   }
 
   Future<void> _executeLogin(BuildContext context, TextEditingController nameController, TextEditingController pwdController, ValueNotifier<Widget> errorWidget, UserGroup group) async {
@@ -194,7 +197,7 @@ class LoginDialog extends HookConsumerWidget {
     if (id.length * password.length == 0) {
       return;
     }
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
         loadingText: S.of(context).logining, context: context);
     switch (group) {
       case UserGroup.FUDAN_POSTGRADUATE_STUDENT:

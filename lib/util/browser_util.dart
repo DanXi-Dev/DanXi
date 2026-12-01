@@ -22,6 +22,9 @@ import 'dart:math';
 
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/model/person.dart';
+import 'package:dan_xi/platform/harmony/harmony_browser.dart';
+import 'package:dan_xi/platform/harmony/harmony_fudan_sign_in.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
 import 'package:dan_xi/repository/cookie/independent_cookie_jar.dart';
@@ -93,6 +96,24 @@ class BrowserUtil {
       return;
     }
 
+    if (PlatformX.isHarmonyOS) {
+      final uri = Uri.parse(url);
+      if (cookieJar != null) {
+        for (final cookie in await cookieJar.loadForRequest(uri)) {
+          await HarmonyPlatform.writeWebCookie(uri, cookie);
+        }
+      }
+      if (context != null && context.mounted) {
+        await HarmonyBrowser.open(
+          context,
+          uri,
+          signInScript: (page) =>
+              harmonyFudanSignInScript(page, StateProvider.personInfo.value),
+        );
+      }
+      return;
+    }
+
     if (cookieJar != null) {
       WebUri uri = WebUri(url);
       CookieManager.instance().deleteCookies(url: uri);
@@ -147,6 +168,9 @@ class BrowserUtil {
   /// completes.
   static Future<void> openForAuthentication(
       String url, String targetHost, BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      return _openHarmonyAuthentication(Uri.parse(url), targetHost, context);
+    }
     final completer = Completer<void>();
 
     final browser = AuthenticationInAppBrowser(
@@ -172,6 +196,42 @@ class BrowserUtil {
     );
 
     return completer.future;
+  }
+
+  static Future<void> _openHarmonyAuthentication(
+    Uri start,
+    String targetHost,
+    BuildContext context,
+  ) async {
+    try {
+      final completed = await HarmonyBrowser.open(
+        context,
+        start,
+        authenticationHost: targetHost,
+        signInScript: (page) => harmonyFudanSignInScript(
+          page,
+          FudanSession.enhancedAuthenticationUser ??
+              StateProvider.personInfo.value,
+        ),
+        onPageFinished: (url) async {
+          final cookies = await HarmonyPlatform.readWebCookies(url);
+          if (cookies.isEmpty) return false;
+          final idUri = Uri.https(FudanAuthenticationAPIV2.idHost, '/');
+          final idCookies = await HarmonyPlatform.readWebCookies(idUri);
+          await FudanSession.importCookies(cookies, url);
+          await FudanSession.importCookies(idCookies, idUri);
+          await FudanSession.forceSaveCookies();
+          return true;
+        },
+      );
+      if (completed != true) {
+        throw StateError('Authentication window was closed');
+      }
+      FudanSession.complete2FA();
+    } catch (error, stackTrace) {
+      FudanSession.fail2FA(error, stackTrace);
+      rethrow;
+    }
   }
 }
 

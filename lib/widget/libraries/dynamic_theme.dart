@@ -46,13 +46,12 @@ class DynamicThemeControllerState extends State<DynamicThemeController>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    WidgetsBinding.instance.platformDispatcher.onPlatformBrightnessChanged =
-        () {
-      setState(() {
-        _brightness =
-            WidgetsBinding.instance.platformDispatcher.platformBrightness;
-      });
-    };
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    final brightness = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    if (_brightness != brightness) setState(() => _brightness = brightness);
   }
 
   @override

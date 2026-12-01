@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'dart:async';
 
 import 'package:dan_xi/common/constant.dart';
@@ -64,12 +66,27 @@ class BusPageState extends State<BusPage> {
   /// Set this to true to display all buses.
   bool _showAll = false;
 
+  Future<List<BusScheduleItem>> _fetchSchedule({required bool holiday}) async {
+    try {
+      return await FudanBusRepository.getInstance().loadBusList(holiday: holiday);
+    } catch (_) {
+      if (holiday) {
+        _busListHoliday = null;
+      } else {
+        _busListWeekday = null;
+      }
+      rethrow;
+    }
+  }
+
   Future<List<BusScheduleItem>?> _setContent() async {
     List<BusScheduleItem>? content;
     if (_holidaySliding == 1) {
-      content = _busListHolidayLoaded = await _busListHoliday;
+      content = _busListHolidayLoaded =
+          await (_busListHoliday ??= _fetchSchedule(holiday: true));
     } else {
-      content = _busListWeekdayLoaded = await _busListWeekday;
+      content = _busListWeekdayLoaded =
+          await (_busListWeekday ??= _fetchSchedule(holiday: false));
     }
     return _filterBus(content!);
   }
@@ -85,7 +102,7 @@ class BusPageState extends State<BusPage> {
           ErrorPageWidget.buildWidget(context, snapShot.error,
               stackTrace: snapShot.stackTrace, onTap: () => refreshSelf()),
       loadingBuilder: (_) =>
-          Center(child: PlatformCircularProgressIndicator()));
+          Center(child: DanxiLoading()));
 
   Widget _autoSelectWidget() {
     if (_holidaySliding == 1) {
@@ -115,23 +132,23 @@ class BusPageState extends State<BusPage> {
   void initState() {
     super.initState();
     if (widget.arguments!['dataIsHoliday']) {
-      _busListWeekday = LazyFuture.pack(FudanBusRepository.getInstance()
-          .loadBusList(holiday: false));
+      if (!PlatformX.isHarmonyOS) {
+        _busListWeekday = LazyFuture.pack(FudanBusRepository.getInstance()
+            .loadBusList(holiday: false));
+      }
       _busListHolidayLoaded = widget.arguments!['busList'];
       _holidaySliding = 1;
     } else {
-      _busListHoliday = LazyFuture.pack(FudanBusRepository.getInstance()
-          .loadBusList(holiday: true));
+      if (!PlatformX.isHarmonyOS) {
+        _busListHoliday = LazyFuture.pack(FudanBusRepository.getInstance()
+            .loadBusList(holiday: true));
+      }
       _busListWeekdayLoaded = widget.arguments!['busList'];
       _holidaySliding = 0;
     }
 
-    // Default to HanDan
-    _startSelectItem = Campus.HANDAN_CAMPUS;
-    _onStartLocationChanged(_startSelectItem);
-
-    _endSelectItem = SettingsProvider.getInstance().campus;
-    _onEndLocationChanged(_endSelectItem);
+    _startSelectItem = widget.arguments?['origin'] as Campus? ?? Campus.HANDAN_CAMPUS;
+    _endSelectItem = widget.arguments?['destination'] as Campus? ?? SettingsProvider.getInstance().campus;
   }
 
   void _onStartLocationChanged(Campus? e) {
@@ -144,6 +161,7 @@ class BusPageState extends State<BusPage> {
     setState(() {
       _endSelectItem = e;
     });
+    _rememberHarmonyRoute();
   }
 
   void _onLocationSwapped() {
@@ -152,6 +170,19 @@ class BusPageState extends State<BusPage> {
       _startSelectItem = _endSelectItem;
       _endSelectItem = temp;
     });
+    _rememberHarmonyRoute();
+  }
+
+  void _rememberHarmonyRoute() {
+    if (!PlatformX.isHarmonyOS) return;
+    final start = _startSelectItem;
+    final end = _endSelectItem;
+    if (start == null || end == null || start == end) return;
+    final settings = SettingsProvider.getInstance();
+    settings.chooseShuttleRoute(
+      origin: start == settings.campus ? null : start,
+      destination: end,
+    );
   }
 
   List<BusScheduleItem> _filterBus(List<BusScheduleItem> origBusList) {
@@ -196,6 +227,24 @@ class BusPageState extends State<BusPage> {
           bottom: false,
           child: Column(
             children: [
+              if (PlatformX.isHarmonyOS)
+                Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    HarmonySegment<int>(values: const [0, 1], value: _holidaySliding ?? 0,
+                      label: (value) => value == 0 ? S.of(context).weekday : S.of(context).holiday,
+                      select: (value) => setState(() => _holidaySliding = value)),
+                    const SizedBox(height: 10),
+                    Row(children: [
+                      Expanded(child: HarmonyChoice<Campus>(title: S.of(context).bus_start,
+                        values: Constant.CAMPUS_VALUES.where((campus) => campus != _endSelectItem).toList(),
+                        value: _startSelectItem, label: (campus) => campus.displayTitle(context), select: _onStartLocationChanged)),
+                      IconButton(tooltip: S.of(context).harmony_swap_stops, onPressed: _onLocationSwapped, icon: const Icon(Icons.swap_horiz_rounded)),
+                      Expanded(child: HarmonyChoice<Campus>(title: S.of(context).bus_dest,
+                        values: Constant.CAMPUS_VALUES.where((campus) => campus != _startSelectItem).toList(),
+                        value: _endSelectItem, label: (campus) => campus.displayTitle(context), select: _onEndLocationChanged)),
+                    ]),
+                  ]))
+              else ...[
               Padding(
                 padding: const EdgeInsets.only(top: 8, bottom: 4),
                 child: CupertinoSlidingSegmentedControl<int>(
@@ -276,6 +325,7 @@ class BusPageState extends State<BusPage> {
                   ).inGridArea('swap'),
                 ],
               ),
+              ],
               Expanded(
                 child: WithScrollbar(
                     controller: PrimaryScrollController.of(context),
@@ -319,7 +369,23 @@ class BusPageState extends State<BusPage> {
     return widgets;
   }
 
-  Card _buildBusCard(BusScheduleItem item) {
+  Widget _buildBusCard(BusScheduleItem item) {
+    if (PlatformX.isHarmonyOS) {
+      final theme = Theme.of(context);
+      return Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: Column(children: [
+        Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Row(children: [
+          for (final departure in [true, false]) ...[
+            if (!departure) Padding(padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Text(item.direction.toText() ?? '→', style: theme.textTheme.titleMedium)),
+            Expanded(child: Column(crossAxisAlignment: departure ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+              children: [
+                Text((departure ? item.startTime : item.endTime)?.toDisplayFormat() ?? '–', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600)),
+                Text((departure ? item.start : item.end).displayTitle(context), style: theme.textTheme.bodyMedium),
+              ])),
+          ],
+        ])), const Divider(),
+      ]));
+    }
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 12.0),

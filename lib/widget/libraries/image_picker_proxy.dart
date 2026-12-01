@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
@@ -23,6 +24,7 @@ abstract class ImagePickerProxy {
   Future<String?> pickImage();
 
   factory ImagePickerProxy.createPicker() {
+    if (PlatformX.isHarmonyOS) return _ImagePickerHarmony();
     if (PlatformX.isMobile) {
       return _ImagePickerMobile();
     } else {
@@ -31,6 +33,11 @@ abstract class ImagePickerProxy {
   }
 
   ImagePickerProxy();
+}
+
+class _ImagePickerHarmony extends ImagePickerProxy {
+  @override
+  Future<String?> pickImage() => HarmonyPlatform.pickImage();
 }
 
 class _ImagePickerMobile extends ImagePickerProxy {

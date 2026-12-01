@@ -3,7 +3,7 @@ import 'package:dan_xi/widget/forum/post_render.dart';
 import 'package:dan_xi/widget/forum/render/render_impl.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 
 import '../../generated/l10n.dart';
 

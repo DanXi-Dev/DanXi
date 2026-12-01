@@ -18,6 +18,8 @@
 import 'package:collection/collection.dart';
 import 'package:dan_xi/model/forum/division.dart';
 import 'package:dan_xi/model/forum/jwt.dart';
+import 'package:dan_xi/model/forum/message.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/model/forum/user.dart';
 import 'package:dan_xi/page/danke/course_review_editor.dart';
 import 'package:dan_xi/page/forum/hole_editor.dart';
@@ -54,9 +56,10 @@ class ForumProvider with ChangeNotifier {
     }
 
     int divisionId = (_currentDivision as DivisionId).id;
-    return _divisionCache
-      .firstWhereOrNull((element) => element.division_id == divisionId);
-  } 
+    return _divisionCache.firstWhereOrNull(
+      (element) => element.division_id == divisionId,
+    );
+  }
 
   DivisionIdentifier? get currentDivisionId => _currentDivision;
 
@@ -76,8 +79,77 @@ class ForumProvider with ChangeNotifier {
   OTUser? get userInfo => _userInfo;
 
   set userInfo(OTUser? value) {
+    if (_userInfo?.user_id != value?.user_id || value == null) {
+      if (PlatformX.isHarmonyOS && (_userInfo != null || value == null)) {
+        _divisionCache = const [];
+        _currentDivision = null;
+      }
+      _inboxRevision++;
+      _unreadRequest = null;
+      _unreadMessages = const {};
+    }
     _userInfo = value;
     notifyListeners();
+  }
+
+  // Maps each unread ID to whether it is a reply, quote or subscription update.
+  Map<int, bool> _unreadMessages = const {};
+  int get unreadCount => _unreadMessages.length;
+  bool get hasUnread => _unreadMessages.isNotEmpty;
+  bool get hasUnreadDiscussion => _unreadMessages.containsValue(true);
+  int _inboxRevision = 0;
+  Future<void>? _unreadRequest;
+
+  /// Share ordinary checks. A confirmed read supersedes any older snapshot.
+  Future<void> refreshUnread(
+    Future<List<OTMessage>?> Function() fetch, {
+    bool afterRead = false,
+  }) {
+    if (_userInfo?.user_id == null) return Future.value();
+    if (!afterRead && _unreadRequest != null) return _unreadRequest!;
+    final revision = ++_inboxRevision;
+    return _unreadRequest = _checkUnread(fetch, revision);
+  }
+
+  Future<void> _checkUnread(
+    Future<List<OTMessage>?> Function() fetch,
+    int revision,
+  ) async {
+    try {
+      final messages = await Future.sync(fetch);
+      if (messages == null || revision != _inboxRevision) return;
+      final unread = <int, bool>{
+        for (final msg in messages)
+          if (msg.has_read != true && msg.message_id != null)
+            msg.message_id!: msg.isDiscussionUpdate,
+      };
+      if (!mapEquals(unread, _unreadMessages)) {
+        _unreadMessages = unread;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Keep the last successful read while the inbox is offline.
+    } finally {
+      if (revision == _inboxRevision) _unreadRequest = null;
+    }
+  }
+
+  void messageRead(int id) {
+    _inboxRevision++;
+    _unreadRequest = null;
+    if (_unreadMessages.containsKey(id)) {
+      _unreadMessages = Map.of(_unreadMessages)..remove(id);
+      notifyListeners();
+    }
+  }
+
+  void inboxCleared() {
+    _inboxRevision++;
+    _unreadRequest = null;
+    if (hasUnread) {
+      _unreadMessages = const {};
+      notifyListeners();
+    }
   }
 
   /// Cached OTDivisions.

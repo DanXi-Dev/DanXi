@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -51,7 +53,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_layout_grid/flutter_layout_grid.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:provider/provider.dart';
@@ -123,7 +125,7 @@ class OTEditor {
     // as long as the division list is non-empty.
     divisionId ??= content!.divisionId!;
 
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
       loadingText: S.of(context).posting,
       context: context,
     );
@@ -164,7 +166,7 @@ class OTEditor {
       interceptor: _kStopWordInterceptor.mergeWith(interceptor),
     ))?.text;
     if (content == null || content.trim() == "") return false;
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
       loadingText: S.of(context).posting,
       context: context,
     );
@@ -200,7 +202,7 @@ class OTEditor {
       interceptor: _kStopWordInterceptor.mergeWith(interceptor),
     ))?.text;
     if (content == null || content.trim().isEmpty) return false;
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
       loadingText: S.of(context).posting,
       context: context,
     );
@@ -229,7 +231,7 @@ class OTEditor {
     ));
     if (content == null || content.trim() == "") return false;
 
-    ProgressFuture progressDialog = showProgressDialog(
+    ProgressFuture progressDialog = showDanxiProgressDialog(
       loadingText: S.of(context).report,
       context: context,
     );
@@ -343,27 +345,34 @@ class OTEditor {
     BuildContext context,
     TextEditingController controller,
   ) async {
-    final ImagePickerProxy picker = ImagePickerProxy.createPicker();
-    final String? file = await picker.pickImage();
-    if (file == null) return;
-
-    ProgressFuture progressDialog = showProgressDialog(
-      loadingText: S.of(context).uploading_image,
-      context: context,
-    );
+    String? path;
+    ProgressFuture? progressDialog;
     try {
-      String? url = await ForumRepository.getInstance().uploadImage(File(file));
-      if (url != null) controller.text += "![]($url)";
-      // "showAnim: true" makes it crash. Don't know the reason.
-      progressDialog.dismiss(showAnim: false);
-    } catch (error) {
-      Noticing.showNotice(
-        context,
-        ErrorPageWidget.generateUserFriendlyDescription(S.of(context), error),
-        title: S.of(context).uploading_image_failed,
+      path = await ImagePickerProxy.createPicker().pickImage();
+      if (path == null || !context.mounted) return;
+      progressDialog = showDanxiProgressDialog(
+        loadingText: S.of(context).uploading_image,
+        context: context,
       );
+      final url = await ForumRepository.getInstance().uploadImage(File(path));
+      if (url != null && context.mounted) controller.text += "![]($url)";
+    } catch (error) {
+      if (context.mounted) {
+        Noticing.showNotice(
+          context,
+          ErrorPageWidget.generateUserFriendlyDescription(S.of(context), error),
+          title: S.of(context).uploading_image_failed,
+        );
+      }
     } finally {
-      progressDialog.dismiss(showAnim: false);
+      progressDialog?.dismiss(showAnim: false);
+      if (PlatformX.isHarmonyOS && path != null) {
+        try {
+          await File(path).delete();
+        } on FileSystemException {
+          // The system also clears temporary files when it reclaims space.
+        }
+      }
     }
   }
 }
@@ -451,7 +460,7 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
                       final stickers = ref.watch(availableStickersProvider);
                       return stickers.when(
                         loading: () => const Center(
-                          child: PlatformCircularProgressIndicator(),
+                          child: DanxiLoading(),
                         ),
                         error: (error, stackTrace) => Center(
                           child: Column(
@@ -555,7 +564,7 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
                     width: 60,
                     height: 60,
                     child: const Center(
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: DanxiLoading(size: 20),
                     ),
                   ),
                   error: (error, stackTrace) => Container(
@@ -643,7 +652,8 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final Widget textField = PlatformTextField(
+    final Widget textField = PlatformX.isHarmonyOS ? HarmonyWritingField(controller: widget.controller,
+      hint: widget.tip, autofocus: true, fullscreen: widget.fullscreen) : PlatformTextField(
       hintText: widget.tip,
       material: (_, __) => MaterialTextFieldData(
         decoration: widget.fullscreen
@@ -691,11 +701,7 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
               ?.divisionId,
     ) : 0;
 
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    final metadata = <Widget>[
           if (widget.requireDivision)
             TagContainer(
               fillRandomColor: false,
@@ -724,6 +730,7 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
               padding: const EdgeInsets.only(bottom: 8),
               child: OTTagSelector(
                 key: _tagSelectorKey,
+                autofocus: !PlatformX.isHarmonyOS,
                 initialTags: context
                     .read<ForumProvider>()
                     .editorCache[widget.editorObject]!
@@ -801,7 +808,8 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
               selector: (_, model) => model.isTagSuggestionEnabled,
             ),
           ],
-          SingleChildScrollView(
+    ];
+    final tools = SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
@@ -830,14 +838,8 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
                 ),
               ],
             ),
-          ),
-          textField,
-          const Divider(),
-          Text(
-            S.of(context).preview,
-            style: TextStyle(color: Theme.of(context).hintColor),
-          ),
-          Padding(
+          );
+    final preview = Padding(
             padding: const EdgeInsets.only(top: 4.0),
             child: ValueListenableBuilder<TextEditingValue>(
               builder: (context, value, child) => smartRender(
@@ -849,7 +851,36 @@ class BBSEditorWidgetState extends State<BBSEditorWidget> {
               ),
               valueListenable: widget.controller,
             ),
-          ),
+          );
+    final strings = S.of(context);
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (PlatformX.isHarmonyOS && widget.requireDivision)
+            Text(
+              strings.harmony_divisions,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ...metadata,
+          if (PlatformX.isHarmonyOS)
+            HarmonyComposeArea(
+              editLabel: strings.harmony_writing,
+              previewLabel: strings.preview,
+              field: textField,
+              preview: preview,
+              tools: tools,
+            )
+          else ...[
+            tools,
+            textField,
+            const Divider(),
+            Text(
+              strings.preview,
+              style: TextStyle(color: Theme.of(context).hintColor),
+            ),
+            preview,
+          ],
         ],
       ),
     );
@@ -1043,6 +1074,20 @@ class BBSEditorPageState extends State<BBSEditorPage> {
         : (PlatformX.isMaterial(context)
               ? const Icon(Icons.fullscreen)
               : const Icon(CupertinoIcons.fullscreen));
+    final editor = SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: EdgeInsets.all(PlatformX.isHarmonyOS ? 16 : 8),
+          child: BBSEditorWidget(
+            controller: _controller,
+            allowTags: _supportTags,
+            editorObject: _object,
+            fullscreen: _isFullscreen,
+            requireDivision: _requireDivision,
+            tip: _tip,
+          ),
+        ),
+      );
     return PlatformScaffold(
       iosContentBottomPadding: false,
       iosContentPadding: false,
@@ -1062,13 +1107,23 @@ class BBSEditorPageState extends State<BBSEditorPage> {
                 : const Icon(CupertinoIcons.photo),
             onPressed: () => OTEditor.uploadImage(context, _controller),
           ),
-          PlatformIconButton(
+          if (!PlatformX.isHarmonyOS) PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: PlatformX.isMaterial(context)
                 ? const Icon(Icons.send)
                 : const Icon(CupertinoIcons.paperplane),
-            onPressed: _canSend
-                ? () async {
+            onPressed: _canSend ? _publish : null,
+          ),
+        ],
+      ),
+      body: PlatformX.isHarmonyOS ? ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _controller, child: editor, builder: (context, value, child) =>
+          HarmonyPublishBar(label: S.of(context).harmony_publish, onPublish: value.text.trim().isEmpty ? null : _publish, child: child!))
+        : editor,
+    );
+  }
+
+  Future<void> _publish() async {
                     bool isCareWordsDetected = await detectCareWords(
                       _controller.text,
                     );
@@ -1083,27 +1138,7 @@ class BBSEditorPageState extends State<BBSEditorPage> {
                       _confirmCareWords = true;
                       return;
                     }
-                    _sendDocument(_object);
-                  }
-                : null,
-          ),
-        ],
-      ),
-      body: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: BBSEditorWidget(
-            controller: _controller,
-            allowTags: _supportTags,
-            editorObject: _object,
-            fullscreen: _isFullscreen,
-            requireDivision: _requireDivision,
-            tip: _tip,
-          ),
-        ),
-      ),
-    );
+                    if (mounted) await _sendDocument(_object);
   }
 
   Future<void> _sendDocument(EditorObject? object) async {
@@ -1116,7 +1151,7 @@ class BBSEditorPageState extends State<BBSEditorPage> {
     );
 
     if ((await _interceptor?.call(context, editorText)) ?? true) {
-      Navigator.pop<PostEditorText>(context, editorText);
+      if (mounted) Navigator.pop<PostEditorText>(context, editorText);
     }
   }
 }

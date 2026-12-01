@@ -15,6 +15,9 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_consent.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -36,6 +39,7 @@ import 'package:dan_xi/page/forum/admin_operation.dart';
 import 'package:dan_xi/page/forum/hole_detail.dart';
 import 'package:dan_xi/page/forum/hole_editor.dart';
 import 'package:dan_xi/page/forum/hole_login.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
 import 'package:dan_xi/page/forum/hole_messages.dart';
 import 'package:dan_xi/page/forum/hole_reports.dart';
 import 'package:dan_xi/page/forum/hole_search.dart';
@@ -62,6 +66,8 @@ import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/screen_proxy.dart';
 import 'package:dan_xi/widget/libraries/dynamic_theme.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
+import 'package:dan_xi/platform/harmony/harmony_sheet.dart';
 import 'package:device_identity/device_identity.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/cupertino.dart';
@@ -79,9 +85,19 @@ import 'package:xiao_mi_push_plugin/xiao_mi_push_plugin.dart';
 /// The main entry of the whole app.
 /// Do some initial work here.
 Future<void> main() async {
-  // Ensure that the engine has bound itself to
   WidgetsFlutterBinding.ensureInitialized();
 
+  if (PlatformX.isHarmonyOS) {
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 48 << 20;
+    runApp(const _HarmonyLaunch());
+    return;
+  }
+
+  await _initializeDanxi();
+  runApp(riverpod.ProviderScope(child: const DanxiApp()));
+}
+
+Future<void> _initializeDanxi() async {
   // Keep WebView2 data in a writable per-user directory on Windows. The same
   // environment is shared by the 2FA browser and its CookieManager.
   await BrowserUtil.initializeWebViewEnvironment();
@@ -111,27 +127,133 @@ Future<void> main() async {
 
   // Init SettingsProvider. SettingsProvider is a singleton class that stores
   // all the settings of the app.
-  await SettingsProvider.getInstance().init();
-  SettingsProvider.getInstance().addListener(() {
-    DioUtils.applyProxyToAllTracked(SettingsProvider.getInstance().proxy);
-  });
+  final settings = SettingsProvider.getInstance();
+  if (PlatformX.isHarmonyOS) unawaited(HarmonySymbols.load());
+  await settings.init();
+  if (PlatformX.isHarmonyOS) {
+    StateProvider.isLoggedIn.value = settings.isLoggedIn;
+  }
 
   // Restore persisted session cookies before any network requests.
   // This must run after SettingsProvider.init() because it depends on
   // XSharedPreferences being initialized.
   await FudanSession.initSession();
+  settings.addListener(() {
+    DioUtils.applyProxyToAllTracked(settings.proxy);
+  });
 
-  SettingsProvider.getInstance().tagSuggestionAvailable =
-      await SettingsProvider.getInstance().isTagSuggestionAvailable();
+  if (!PlatformX.isHarmonyOS) {
+    await _loadTagSuggestionAvailability();
+  }
 
   if (PlatformX.isAndroid) {
     await DeviceIdentity.register();
   }
+}
 
-  // This is the entrypoint of a simple Flutter app.
-  // runApp() is a function that takes a [Widget] and makes it the root
-  // of the widget tree.
-  runApp(riverpod.ProviderScope(child: const DanxiApp()));
+Future<void> _loadTagSuggestionAvailability() async {
+  final settings = SettingsProvider.getInstance();
+  settings.tagSuggestionAvailable = await settings.isTagSuggestionAvailable();
+}
+
+class _HarmonyLaunch extends StatefulWidget {
+  const _HarmonyLaunch();
+
+  @override
+  State<_HarmonyLaunch> createState() => _HarmonyLaunchState();
+}
+
+class _HarmonyLaunchState extends State<_HarmonyLaunch> {
+  late Future<bool> _initialization = _initializeIfAccepted();
+
+  Future<bool> _initializeIfAccepted() async {
+    final acceptedRevision = await HarmonyPlatform.readPrivacyConsentRevision();
+    if (acceptedRevision != HarmonyConsentPage.policyRevision) return false;
+    await _initializeDanxi();
+    return true;
+  }
+
+  void _restartInitialization() => setState(() {
+    _initialization = _initializeIfAccepted();
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<bool>(
+      future: _initialization,
+      builder: (context, ready) {
+        if (ready.connectionState == ConnectionState.done && ready.data == true) {
+          return riverpod.ProviderScope(child: const DanxiApp.harmony());
+        }
+        if (ready.connectionState != ConnectionState.done) {
+          final brightness = MediaQuery.platformBrightnessOf(context);
+          final background = brightness == Brightness.dark
+              ? const Color(0xFF101113) : const Color(0xFFF2F3F5);
+          return Directionality(
+            textDirection: TextDirection.ltr,
+            child: ColoredBox(color: background, child: Stack(
+              alignment: Alignment.center, fit: StackFit.expand,
+              children: [
+                Center(child: Image.asset('assets/graphics/danxi_launch.png',
+                    width: 72, height: 72, semanticLabel: '旦挞 DanXi')),
+                Center(child: Transform.translate(offset: const Offset(0, 74),
+                  child: DanxiLoading(
+                      useNative: false,
+                      color: HarmonyDesign.linkBlue(brightness),
+                      semanticsLabel: switch (WidgetsBinding.instance.platformDispatcher.locale.languageCode) {
+                        'zh' => '正在加载', 'ja' => '読み込み中', _ => 'Loading',
+                      }))),
+              ],
+            )),
+          );
+        }
+        return MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: HarmonyDesign.apply(
+            ThemeData.light(), brand: HarmonyDesign.actionBlue,
+          ),
+          darkTheme: HarmonyDesign.apply(
+            ThemeData.dark(), brand: HarmonyDesign.linkBlue(Brightness.dark),
+          ),
+          supportedLocales: S.delegate.supportedLocales,
+          localizationsDelegates: const [
+            S.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: !ready.hasError
+              ? HarmonyConsentPage(onAccepted: _restartInitialization)
+              : Scaffold(
+            body: SafeArea(
+              child: Builder(builder: (context) {
+                final strings = S.of(context);
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Image.asset('assets/graphics/danxi_launch.png',
+                          width: 72, height: 72),
+                        const SizedBox(height: 24),
+                        Text(strings.harmony_startup_failed),
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: _restartInitialization,
+                          child: Text(strings.retry),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class TouchMouseScrollBehavior extends MaterialScrollBehavior {
@@ -214,7 +336,20 @@ class DanxiApp extends StatelessWidget {
         CourseReviewEditorPage(arguments: arguments)
   };
 
-  const DanxiApp({super.key});
+  const DanxiApp({super.key}) : useHarmonyDesign = false;
+  const DanxiApp.harmony({super.key}) : useHarmonyDesign = true;
+  final bool useHarmonyDesign;
+
+  Route<dynamic>? _route(BuildContext context, RouteSettings settings) {
+    if (useHarmonyDesign && settings.name == '/settings') {
+      return HarmonySheetRoute<dynamic>(settings: settings,
+        label: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+        builder: (sheet) => HarmonySheetNavigator(home: const SettingsPage(), routes: (s) => _route(sheet, s)));
+    }
+    final builder = routes[settings.name];
+    return builder == null ? null : platformPageRoute(context: context,
+      builder: (c) => builder(c, arguments: settings.arguments), settings: settings);
+  }
 
   Widget errorBuilder(FlutterErrorDetails details) => Builder(
       builder: (context) =>
@@ -237,19 +372,18 @@ class DanxiApp extends StatelessWidget {
     // You may find [PlatformX] in `lib/util/platform_universal.dart` useful to
     // get the current platform.
     Widget mainApp = PlatformProvider(
-      // Uncomment this line below to force the app to use Cupertino Widgets.
-      // initialPlatform: TargetPlatform.iOS,
+      initialPlatform: useHarmonyDesign ? TargetPlatform.android : null,
 
       // [DynamicThemeController] enables the app to change between dark/light
       // theme without restart on iOS.
       builder: (BuildContext context) {
-        MaterialColor manualPrimarySwatch =
-          context.select<SettingsProvider, MaterialColor>((settings) =>
-              generateMaterialColor(color: Color(settings.primarySwatch)));
-
-        final bool followSystemPalette = context.select<SettingsProvider, bool>(
-            (settings) => settings.followSystemPalette
-        );
+        final (swatch, hasCustomColor) = context.select<SettingsProvider, (int, bool)>((settings) =>
+            (settings.primarySwatch, settings.preferences?.containsKey(SettingsProvider.KEY_PRIMARY_SWATCH_V2) ?? false));
+        final manualPrimarySwatch = generateMaterialColor(color: Color(swatch));
+        final brand = hasCustomColor ? Color(swatch) : null;
+        final followSystemPalette = context.select<SettingsProvider, bool>((s) => s.followSystemPalette);
+        final language = context.select<SettingsProvider, Language>((s) => s.language);
+        final appearance = context.select<SettingsProvider, ThemeType>((s) => s.themeType);
         bool isPlatformCupertino = PlatformX.isCupertino(context);
 
         return DynamicColorBuilder(
@@ -274,6 +408,10 @@ class DanxiApp extends StatelessWidget {
 
             lightThemeConfig = Constant.lightTheme(isPlatformCupertino, lightThemeSwatch);
             darkThemeConfig = Constant.darkTheme(isPlatformCupertino, darkThemeSwatch);
+            if (useHarmonyDesign) {
+              lightThemeConfig = HarmonyDesign.apply(lightThemeConfig, brand: brand);
+              darkThemeConfig = HarmonyDesign.apply(darkThemeConfig, brand: brand);
+            }
 
             return DynamicThemeController(
               lightTheme: lightThemeConfig,
@@ -282,15 +420,14 @@ class DanxiApp extends StatelessWidget {
                 child: PlatformApp(
                   // Remember? We have just defined this scroll behavior class above
                   // to enable scrolling with mouse & stylus.
-                  scrollBehavior: TouchMouseScrollBehavior(),
+                  scrollBehavior: useHarmonyDesign
+                      ? TouchMouseScrollBehavior().copyWith(overscroll: false)
+                      : TouchMouseScrollBehavior(),
                   debugShowCheckedModeBanner: false,
                   // Fix cupertino UI text color issue by override text color
                   cupertino: (context, _) => CupertinoAppData(
                       theme: CupertinoThemeData(
-                          brightness: context
-                              .select<SettingsProvider, ThemeType>(
-                                  (s) => s.themeType)
-                              .getBrightness(),
+                          brightness: appearance.getBrightness(),
                           textTheme: CupertinoTextThemeData(
                               textStyle: TextStyle(
                                   color: (Theme.of(context).brightness == Brightness.dark // Use current theme brightness
@@ -310,25 +447,17 @@ class DanxiApp extends StatelessWidget {
                     GlobalWidgetsLocalizations.delegate,
                     GlobalCupertinoLocalizations.delegate
                   ],
-                  locale: LanguageManager.toLocale(
-                      context.watch<SettingsProvider>().language),
+                  locale: LanguageManager.toLocale(language),
                   supportedLocales: S.delegate.supportedLocales,
                   onUnknownRoute: (settings) => throw AssertionError(
                       "ERROR: onUnknownRoute() has been called inside the root navigator.\nDevelopers are not supposed to push on this Navigator. There should be something wrong in the code."),
                   home: ThemedSystemOverlay(
                     child: PlatformMasterDetailApp(
+                      allowDetailPane: PlatformX.isHarmonyOS
+                          ? StateProvider.isLoggedIn
+                          : null,
                       // Configure the page route behaviour of the whole app.
-                      onGenerateRoute: (settings) {
-                        final Function? pageContentBuilder =
-                        DanxiApp.routes[settings.name!];
-                        if (pageContentBuilder != null) {
-                          return platformPageRoute(
-                              context: context,
-                              builder: (context) => pageContentBuilder(context,
-                                  arguments: settings.arguments));
-                        }
-                        return null;
-                      },
+                      onGenerateRoute: (settings) => _route(navigatorKey.currentContext ?? context, settings),
                       navigatorKey: navigatorKey,
                     ),
                   ),

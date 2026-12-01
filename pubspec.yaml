@@ -112,6 +112,8 @@ dependencies:
   fl_chart: ^1.1.0
   pointycastle: any
 
+  webview_flutter_platform_interface: ^2.15.1
+
 dependency_overrides:
   linkify:
     git:

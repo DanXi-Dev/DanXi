@@ -17,6 +17,8 @@
 
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/util/shared_preferences.dart';
+import 'package:dan_xi/model/campus_meter_reading.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:flutter/widgets.dart';
 
 enum UserGroup {
@@ -95,7 +97,10 @@ class PersonInfo {
 
   static Future<void> removeFromSharedPreferences(
       XSharedPreferences preferences) async {
-    const fieldString = ["id", "password", "name", "user_group"];
+    final fieldString = [
+      "id", "password", "name", "user_group",
+      if (PlatformX.isHarmonyOS) ...CampusMeter.values.map((m) => m.key),
+    ];
     for (var element in fieldString) {
       if (preferences.containsKey(element)) await preferences.remove(element);
     }

@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -183,7 +185,7 @@ class ExamList extends HookConsumerWidget {
                 context, ref, value.semesters, currentSemesterIndex,
                 currentExamRef: currentExamRef),
             AsyncError() => _loadGradeViewFromDataCenter(context, ref),
-            _ => Center(child: PlatformCircularProgressIndicator()),
+            _ => Center(child: DanxiLoading()),
           },
         ));
   }
@@ -211,7 +213,7 @@ class ExamList extends HookConsumerWidget {
               onTap: () => ref.invalidate(graduateExamScoreListProvider),
               buttonText: S.of(context).retry,
             ),
-          _ => Center(child: PlatformCircularProgressIndicator()),
+          _ => Center(child: DanxiLoading()),
         },
       ),
     );
@@ -251,7 +253,7 @@ class ExamList extends HookConsumerWidget {
       // There is no exam in this semester, but never mind, we are still loading scores
       case (AsyncError(:final error), AsyncLoading())
           when error is SemesterNoExamException:
-        body = Center(child: PlatformCircularProgressIndicator());
+        body = Center(child: DanxiLoading());
       // There is no exam in this semester, but we indeed have scores!
       case (AsyncError(:final error), AsyncData(value: final scores))
           when error is SemesterNoExamException:
@@ -279,12 +281,16 @@ class ExamList extends HookConsumerWidget {
               stackTrace: stackTrace, onTap: reloadData);
         }
       default:
-        body = Center(child: PlatformCircularProgressIndicator());
+        body = Center(child: DanxiLoading());
     }
     currentExamRef?.value = providedExams;
 
     final List<Widget> mainWidgets = [
-      Row(
+      if (PlatformX.isHarmonyOS) Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+        child: HarmonyChoice<int>(title: S.of(context).harmony_semester, values: List.generate(semesters.length, (i) => i),
+          value: currentSemesterIndexValue, label: (i) => S.of(context).semester(semesters[i].schoolYear, semesters[i].season.getDisplayedName(context)),
+          select: (i) => currentSemesterIndex.value = i))
+      else Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           PlatformIconButton(
@@ -329,7 +335,7 @@ class ExamList extends HookConsumerWidget {
           buttonText: S.of(context).retry,
         );
       default:
-        return Center(child: PlatformCircularProgressIndicator());
+        return Center(child: DanxiLoading());
     }
   }
 
@@ -337,7 +343,7 @@ class ExamList extends HookConsumerWidget {
       List<Widget> widgets) =>
       WithScrollbar(
           controller: PrimaryScrollController.of(context),
-          child: RefreshIndicator(
+          child: DanxiRefresh(
               edgeOffset: MediaQuery.of(context).padding.top,
               color: Theme.of(context).colorScheme.secondary,
               backgroundColor: DialogTheme.of(context).backgroundColor,
@@ -359,6 +365,16 @@ class ExamList extends HookConsumerWidget {
 
   Widget _buildGpaCard(BuildContext context, WidgetRef ref) {
     final gpaList = ref.watch(gpaListProvider);
+    if (PlatformX.isHarmonyOS) {
+      final strings = S.of(context);
+      final list = gpaList.asData?.value;
+      final score = list == null ? null : getUserGpaItem(list);
+      return HarmonyGroup(children: [ListTile(title: Text(strings.your_gpa),
+        subtitle: score != null ? Text(strings.your_gpa_subtitle(score.rank, score.credits)) : null,
+        trailing: gpaList.isLoading ? const SizedBox.square(dimension: 20, child: DanxiLoading(size: 20)) :
+          Text(score?.gpa ?? '–', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
+        onTap: list == null ? null : () => smartNavigatorPush(context, '/exam/gpa', arguments: {'gpalist': list}))]);
+    }
     Widget? trailing;
     Widget? subtitle;
     var onTap = () {};
@@ -384,7 +400,7 @@ class ExamList extends HookConsumerWidget {
         {}
       case _:
         {
-          trailing = const PlatformCircularProgressIndicator();
+          trailing = const DanxiLoading();
           subtitle = Text(S.of(context).loading);
         }
     }
@@ -433,7 +449,9 @@ class ExamList extends HookConsumerWidget {
     return widgets;
   }
 
-  Widget _buildCardGrade(ExamScore value, BuildContext context) => Card(
+  Widget _buildCardGrade(ExamScore value, BuildContext context) => PlatformX.isHarmonyOS
+      ? HarmonyReadingRow(title: value.name, subtitle: value.type,
+          trailing: _harmonyGrade(context, value)) : Card(
         child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
             child: Row(
@@ -464,13 +482,26 @@ class ExamList extends HookConsumerWidget {
             )),
       );
 
+  Widget _harmonyGrade(BuildContext context, ExamScore score) => Column(crossAxisAlignment: CrossAxisAlignment.end,
+    mainAxisSize: MainAxisSize.min, children: [
+      Text(score.level, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+      if (score.score?.isNotEmpty == true) Text(score.score!, style: Theme.of(context).textTheme.bodySmall),
+    ]);
+
   Widget _buildCardHybrid(
       BuildContext context, Exam value, List<ExamScore> scores) {
     ExamScore? score;
     try {
       score = scores.firstWhere((element) => element.id == value.id);
     } catch (_) {
-      // If we cannot find such an element, we will just return null.
+      // Some courses publish the grade later.
+    }
+    if (PlatformX.isHarmonyOS) {
+      final retake = value.type.contains('补') || value.type.contains('缓');
+      return HarmonyReadingRow(title: value.name, detail: [value.testCategory, value.type].where((e) => e.isNotEmpty).join(' · '),
+        subtitle: [value.date, value.time, value.location, value.note, if (retake) S.of(context).failed_exam_no_grade]
+            .where((e) => e.trim().isNotEmpty).join('  '),
+        trailing: score == null || retake ? null : _harmonyGrade(context, score));
     }
     return Card(
       child: Padding(
@@ -564,7 +595,7 @@ class ExamList extends HookConsumerWidget {
 
   List<Widget> _getListWidgetsHybrid(BuildContext context, WidgetRef ref,
       List<Exam> exams, List<ExamScore> scores) {
-    Widget buildDividerWithText(String text, Color? color) => Padding(
+    Widget buildDividerWithText(String text, Color? color) => PlatformX.isHarmonyOS ? HarmonySectionLabel(text) : Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(children: <Widget>[
           Expanded(child: Divider(color: color)),
@@ -647,7 +678,7 @@ class ExamList extends HookConsumerWidget {
     await outputFile.writeAsString(cal.serialize(), flush: true);
     if (PlatformX.isIOS) {
       OpenFile.open(outputFile.absolute.path, type: "text/calendar");
-    } else if (PlatformX.isAndroid) {
+    } else if (PlatformX.isAndroid || PlatformX.isHarmonyOS) {
       SharePlus.instance.share(ShareParams(
           files: [XFile(outputFile.absolute.path, mimeType: "text/calendar")]));
     } else if (context.mounted) {

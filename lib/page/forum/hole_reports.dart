@@ -15,6 +15,9 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'dart:async';
 
 import 'package:dan_xi/common/constant.dart';
@@ -38,7 +41,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -86,8 +89,10 @@ class BBSReportDetailState extends State<BBSReportDetail> {
               builder: (context, setState) => Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: CupertinoSlidingSegmentedControl<int>(
+                    padding: EdgeInsets.symmetric(vertical: 8, horizontal: PlatformX.isHarmonyOS ? 16 : 0),
+                    child: PlatformX.isHarmonyOS ? HarmonySegment<int>(values: const [0, 1, 2], value: _tabIndex,
+                      label: (i) => [S.of(context).reports, S.of(context).harmony_moderation_open, S.of(context).harmony_moderation_closed][i],
+                      select: (i) => setState(() => _tabIndex = i)) : CupertinoSlidingSegmentedControl<int>(
                       onValueChanged: (int? value) {
                         setState(() {
                           _tabIndex = value!;
@@ -112,7 +117,7 @@ class BBSReportDetailState extends State<BBSReportDetail> {
             )));
   }
 
-  Widget _buildReportPage() => RefreshIndicator(
+  Widget _buildReportPage() => DanxiRefresh(
         edgeOffset: MediaQuery.of(context).padding.top,
         color: Theme.of(context).colorScheme.secondary,
         backgroundColor: DialogTheme.of(context).backgroundColor,
@@ -130,7 +135,7 @@ class BBSReportDetailState extends State<BBSReportDetail> {
           builder: _getReportListItems,
           loadingBuilder: (BuildContext context) => Container(
             padding: const EdgeInsets.all(8),
-            child: Center(child: PlatformCircularProgressIndicator()),
+            child: Center(child: DanxiLoading()),
           ),
           emptyBuilder: (context) => Center(
             child: Padding(
@@ -274,7 +279,7 @@ class BBSReportDetailState extends State<BBSReportDetail> {
               ]),
             ]),
             onTap: () async {
-              ProgressFuture progressDialog = showProgressDialog(
+              ProgressFuture progressDialog = showDanxiProgressDialog(
                   loadingText: S.of(context).loading, context: context);
               try {
                 final OTHole? post = await ForumRepository.getInstance()
@@ -311,7 +316,8 @@ class AuditListState extends State<AuditList> {
   DateTime _startDateTime = DateTime.now();
 
   Future<void> _selectDate(BuildContext context) async {
-    final DateTime? picked = await showDatePicker(
+    final DateTime? picked = PlatformX.isHarmonyOS ? await showPlatformDatePicker(context: context, initialDate: _startDateTime,
+      firstDate: DateTime(2000), lastDate: DateTime.now()) : await showDatePicker(
       context: context,
       initialDate: _startDateTime,
       firstDate: DateTime(2000),
@@ -481,7 +487,7 @@ class AuditListState extends State<AuditList> {
                     ]),
               ]),
               onTap: () async {
-                ProgressFuture progressDialog = showProgressDialog(
+                ProgressFuture progressDialog = showDanxiProgressDialog(
                     loadingText: S.of(context).loading, context: context);
                 try {
                   final OTHole? post = await ForumRepository.getInstance()
@@ -511,7 +517,7 @@ class AuditListState extends State<AuditList> {
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
+    return DanxiRefresh(
       edgeOffset: MediaQuery.of(context).padding.top,
       color: Theme.of(context).colorScheme.secondary,
       backgroundColor: DialogTheme.of(context).backgroundColor,
@@ -531,7 +537,7 @@ class AuditListState extends State<AuditList> {
         headBuilder: _getDatePicker,
         loadingBuilder: (BuildContext context) => Container(
           padding: const EdgeInsets.all(8),
-          child: Center(child: PlatformCircularProgressIndicator()),
+          child: Center(child: DanxiLoading()),
         ),
         emptyBuilder: (context) => Center(
           child: Padding(

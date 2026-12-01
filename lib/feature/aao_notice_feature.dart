@@ -31,6 +31,7 @@ class FudanAAONoticesFeature extends Feature {
   /// Stored notices on the first page of Fudan AAO notice webpage.
   /// So we can pass it to [AAONoticesList] page.
   List<Notice>? _initialData;
+  Notice? get latest => _initialData?.firstOrNull;
 
   Future<void> _loadNotices() async {
     status = const ConnectionConnecting();
@@ -45,7 +46,7 @@ class FudanAAONoticesFeature extends Feature {
     // If user needs to refresh the data, [refreshSelf()] will be called on the whole page,
     // not just FeatureContainer. So the feature will be recreated then.
     if (status is ConnectionNone) {
-      _loadNotices().catchError((error, stackTrace) {
+      loadRequest = _loadNotices().catchError((error, stackTrace) {
         status = ConnectionFailed(error, stackTrace);
         notifyUpdate();
       });

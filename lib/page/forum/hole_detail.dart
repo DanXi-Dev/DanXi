@@ -15,6 +15,10 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_scroll.dart';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
+import 'package:dan_xi/platform/harmony/harmony_post_action.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -53,7 +57,7 @@ import 'package:dan_xi/widget/libraries/top_controller.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:intl/intl.dart';
 import 'package:linkify/linkify.dart';
@@ -197,7 +201,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
 
   Future<bool> _shareHoleAsText() async {
     // load the whole post
-    ProgressFuture dialog = showProgressDialog(
+    ProgressFuture dialog = showDanxiProgressDialog(
         loadingText: S.of(context).loading, context: context);
     List<OTFloor> allFloors;
     try {
@@ -407,19 +411,35 @@ class BBSPostDetailState extends State<BBSPostDetail> {
   Widget build(BuildContext context) {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) {
-        if (locateFloor != null) {
+        final target = locateFloor;
+        if (target != null && !PlatformX.isHarmonyOS) {
           try {
-            if (!_allDataLoaded) {
-              await _loadAllContent();
-            }
-
-            final floorToJump = locateFloor!;
+            if (!_allDataLoaded) await _loadAllContent();
+            final floor = locateFloor!;
             _listViewController.scheduleLoadedCallback(() async {
-              await _listViewController.scrollToItem(floorToJump);
+              await _listViewController.scrollToItem(floor);
             }, rebuild: true);
             locateFloor = null;
           } catch (_) {
-            // we don't care if we failed to scroll to the floor.
+            // The post can still be read when the original floor is unavailable.
+          }
+        } else if (target != null) {
+          locateFloor = null;
+          try {
+            if (_listViewController.indexOf(target) < 0 && !_allDataLoaded)
+              await _loadAllContent();
+            if (!mounted) return;
+            if (_listViewController.indexOf(target) >= 0) {
+              _listViewController.scheduleLoadedCallback(() async {
+                if (mounted &&
+                    await _listViewController.scrollToItem(target) &&
+                    target.floor_id != null) {
+                  _triggerHighlight(target.floor_id!);
+                }
+              }, rebuild: true);
+            }
+          } catch (error, stack) {
+            if (mounted) Noticing.showErrorDialog(context, error, trace: stack);
           }
         }
 
@@ -430,7 +450,17 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       }
     });
     _backgroundImage = SettingsProvider.getInstance().backgroundImage;
-    final pagedListView = PagedListView<OTFloor>(
+    Widget pagedListView(BuildContext listContext) => PagedListView<OTFloor>(
+      padding: PlatformX.isHarmonyOS
+          ? EdgeInsets.only(
+              top: HarmonyScrollInsets.topOf(listContext),
+              bottom:
+                  MediaQuery.paddingOf(listContext).bottom +
+                  (_renderModel is Normal
+                      ? _actionBarHeight(listContext) + 2
+                      : 8),
+            )
+          : null,
       pagedController: _listViewController,
       noneItem: OTFloor.dummy(),
       withScrollbar: true,
@@ -439,7 +469,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       builder: _getListItems,
       loadingBuilder: (BuildContext context) => Container(
         padding: const EdgeInsets.all(8),
-        child: Center(child: PlatformCircularProgressIndicator()),
+        child: Center(child: DanxiLoading()),
       ),
       endBuilder: (context) => Center(
         child: Padding(
@@ -481,12 +511,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       },
     );
 
-    return PlatformScaffold(
+    return PlatformReadingScaffold(
       iosContentPadding: false,
       iosContentBottomPadding: false,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       material: (context, platform) => MaterialScaffoldData(
-        floatingActionButton: _shouldShowAiSummaryEntry
+        floatingActionButton: !PlatformX.isHarmonyOS && _shouldShowAiSummaryEntry
             ? FloatingActionButton.extended(
                 onPressed: _isOpeningSummary ? null : _openAiSummarySheet,
                 icon: const Icon(Icons.auto_awesome),
@@ -512,9 +542,8 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                 hole: var hole,
                 selectedPerson: var selectedPerson
               )) ...[
-            _buildSubscribeActionButton(),
-            _buildFavoredActionButton(),
-            PlatformIconButton(
+            if (!PlatformX.isHarmonyOS) ...[_buildSubscribeActionButton(), _buildFavoredActionButton()],
+            if (!PlatformX.isHarmonyOS) PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(PlatformX.isMaterial(context)
                   ? Icons.reply
@@ -528,6 +557,11 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             ),
             PlatformPopupMenuX(
               options: [
+                if (PlatformX.isHarmonyOS && _shouldShowAiSummaryEntry)
+                  PopupMenuOption(
+                    label: S.of(context).ai_summary_title,
+                    onTap: (_) => _openAiSummarySheet(),
+                  ),
                 PopupMenuOption(
                   label: S.of(context).scroll_to_new,
                   onTap: (_) {
@@ -661,7 +695,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                     image: DecorationImage(
                         image: _backgroundImage!, fit: BoxFit.cover)),
             child: switch (_renderModel) {
-              Normal() => RefreshIndicator(
+              Normal() => DanxiRefresh(
                   edgeOffset: MediaQuery.of(context).padding.top,
                   color: Theme.of(context).colorScheme.secondary,
                   backgroundColor: Theme.of(context).dialogTheme.backgroundColor,
@@ -681,11 +715,103 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                     }
                     await refreshListView();
                   },
-                  child: pagedListView),
-              _ => pagedListView,
+                  child: pagedListView(context)),
+              _ => pagedListView(context),
             },
           );
 
+          if (PlatformX.isHarmonyOS && _renderModel is Normal) {
+            final model = _renderModel as Normal;
+            final hole = model.hole;
+            final strings = S.of(context);
+            final theme = Theme.of(context);
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                content,
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: SizedBox(
+                    height:
+                        MediaQuery.paddingOf(context).bottom +
+                        _actionBarHeight(context),
+                    child: Stack(
+                      children: [
+                        const Positioned.fill(
+                          child: HarmonyBarBackdrop(atTop: false, feather: 26),
+                        ),
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: SafeArea(
+                            top: false,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    flex: 2,
+                                    child: Material(
+                                      color: theme.cardColor,
+                                      borderRadius: BorderRadius.circular(24),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: InkWell(
+                                        onTap: () async {
+                                          if (await OTEditor.createNewReply(
+                                                context,
+                                                hole.hole_id,
+                                                null,
+                                              ) &&
+                                              mounted) {
+                                            await refreshListView(
+                                              scrollToEnd: true,
+                                            );
+                                          }
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 16,
+                                            vertical: 12,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              HarmonyGlyph(
+                                                HarmonySymbols.edit,
+                                                size: 19,
+                                                color: theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Flexible(
+                                                child: Text(
+                                                  strings.harmony_reply,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  for (final collection
+                                      in ForumCollection.values)
+                                    _collectionAction(model, collection),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }
           if (!_shouldShowAiSummaryEntry || PlatformX.isMaterial(context)) {
             return content;
           }
@@ -702,6 +828,48 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         },
       ),
     ).withWatermarkRegion();
+  }
+
+  double _actionBarHeight(BuildContext context) =>
+      (36 + MediaQuery.textScalerOf(context).scale(16)).clamp(56, double.infinity).toDouble();
+
+  Widget _collectionAction(Normal model, ForumCollection collection) {
+    final s = S.of(context);
+    final favorite = collection == ForumCollection.favorites;
+    final repo = ForumRepository.getInstance();
+    final hole = model.hole;
+    return HarmonyPostAction(
+      key: ValueKey((hole.hole_id, collection)),
+      label: favorite ? s.favorites : s.subscriptions,
+      selectedLabel: favorite ? s.harmony_favorited : s.harmony_subscribed,
+      symbol: favorite ? HarmonySymbols.star : HarmonySymbols.subscriptions,
+      selectedSymbol: favorite ? HarmonySymbols.starFilled : null,
+      successMessage: favorite ? s.harmony_favorite_success : s.harmony_subscription_success,
+      count: favorite ? hole.favorite_count : hole.subscription_count,
+      load: favorite ? model.isHoleFavorite : model.isHoleSubscribed,
+      save: (selected) async {
+        final mode = selected ? SetStatusMode.ADD : SetStatusMode.DELETE;
+        final delta = selected ? 1 : -1;
+        if (favorite) {
+          await repo.setFavorite(mode, hole.hole_id, post: hole);
+          model.isFavored = selected;
+          if (hole.favorite_count != null)
+            hole.favorite_count = (hole.favorite_count! + delta).clamp(
+              0,
+              1 << 31,
+            );
+        } else {
+          await repo.setSubscription(mode, hole.hole_id, post: hole);
+          model.isSubscribed = selected;
+          if (hole.subscription_count != null)
+            hole.subscription_count = (hole.subscription_count! + delta).clamp(
+              0,
+              1 << 31,
+            );
+        }
+        if (mounted) setState(() {});
+      },
+    );
   }
 
   bool get _shouldShowAiSummaryEntry {
@@ -812,6 +980,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
     if (allFloors == null) {
       throw Exception("Failed to fetch all floors");
     }
+    if (!mounted) return allFloors;
     _listViewController.replaceAllDataWith(allFloors);
     _allDataLoaded = true;
     return allFloors;
@@ -1722,7 +1891,10 @@ class IconWithNumberTextButton extends StatelessWidget {
       {super.key, required this.icon, required this.text});
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => PlatformX.isHarmonyOS
+      ? Row(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 19), const SizedBox(width: 5),
+          Text(text == 'null' ? '–' : text, style: Theme.of(context).textTheme.labelLarge)])
+      : Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(icon, size: 20),

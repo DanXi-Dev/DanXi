@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/danke/course_group.dart';
 import 'package:dan_xi/model/danke/search_results.dart';
@@ -23,7 +24,6 @@ import 'package:dan_xi/widget/danke/course_widgets.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/paged_listview.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 /// A list of courses.
 ///
@@ -34,7 +34,9 @@ class CourseListWidget extends StatefulWidget {
 
   final String? searchKeyword;
 
-  const CourseListWidget({super.key, this.searchKeyword});
+  final Widget Function()? header;
+  final EdgeInsets? padding;
+  const CourseListWidget({super.key, this.searchKeyword, this.header, this.padding});
 }
 
 class CourseListWidgetState extends State<CourseListWidget> {
@@ -62,6 +64,7 @@ class CourseListWidgetState extends State<CourseListWidget> {
   @override
   void didUpdateWidget(covariant CourseListWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.searchKeyword == searchKeyword) return;
     searchKeyword = widget.searchKeyword;
     _listViewController.notifyUpdate(
         useInitialData: false, queueDataClear: false);
@@ -71,6 +74,8 @@ class CourseListWidgetState extends State<CourseListWidget> {
   Widget build(BuildContext context) {
     return PagedListView<CourseGroup>(
         pagedController: _listViewController,
+        padding: widget.padding,
+        headBuilder: widget.header == null ? null : (_) => widget.header!(),
         withScrollbar: true,
         scrollController: PrimaryScrollController.of(context),
         // If we need to scroll to the end, we should prefetch all the data beforehand.
@@ -79,11 +84,12 @@ class CourseListWidgetState extends State<CourseListWidget> {
         builder: _getListItems,
         loadingBuilder: (BuildContext context) => Container(
               padding: const EdgeInsets.all(8),
-              child: Center(child: PlatformCircularProgressIndicator()),
+              child: Center(child: DanxiLoading()),
             ),
-        fatalErrorBuilder: (context, error) => ErrorPageWidget.buildWidget(
-            context, error,
-            onTap: () => setState(() {})),
+        fatalErrorBuilder: (context, error) => ListView(padding: widget.padding, children: [
+          if (widget.header != null) widget.header!(), ErrorPageWidget.buildWidget(context, error,
+            onTap: () => _listViewController.notifyUpdate(useInitialData: false)),
+        ]),
         endBuilder: (context) => Center(
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 16),

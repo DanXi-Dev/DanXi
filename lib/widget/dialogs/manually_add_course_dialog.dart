@@ -1,3 +1,4 @@
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'package:collection/collection.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
@@ -7,7 +8,7 @@ import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:provider/provider.dart';
 
 class ManuallyAddCourseDialog extends StatefulWidget {
@@ -116,7 +117,7 @@ class _ManuallyAddCourseDialogState extends State<ManuallyAddCourseDialog> {
                       : const Icon(CupertinoIcons.book)),
               autofocus: false,
             ),
-            if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
+            if (PlatformX.isHarmonyOS) const SizedBox(height: 8) else if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
             TextField(
               controller: courseIdController,
               keyboardType: TextInputType.text,
@@ -127,7 +128,7 @@ class _ManuallyAddCourseDialogState extends State<ManuallyAddCourseDialog> {
                       : const Icon(CupertinoIcons.number)),
               autofocus: false,
             ),
-            if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
+            if (PlatformX.isHarmonyOS) const SizedBox(height: 8) else if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
             TextField(
               controller: courseRoomNameController,
               keyboardType: TextInputType.text,
@@ -138,7 +139,7 @@ class _ManuallyAddCourseDialogState extends State<ManuallyAddCourseDialog> {
                       : const Icon(CupertinoIcons.location_fill)),
               autofocus: false,
             ),
-            if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
+            if (PlatformX.isHarmonyOS) const SizedBox(height: 8) else if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
             TextField(
               controller: courseTeacherNameController,
               keyboardType: TextInputType.text,
@@ -162,7 +163,12 @@ class _ManuallyAddCourseDialogState extends State<ManuallyAddCourseDialog> {
               ),
               autofocus: false,
             ),
-            ListTile(
+            if (PlatformX.isHarmonyOS) HarmonyFilters<int>(
+              values: List.generate(TimeTable.MAX_WEEK, (i) => i + 1), selected: widget.courseAvailableList.contains,
+              wrap: true, padding: EdgeInsets.zero, label: (n) => '$n',
+              choose: (n) => setState(() {
+                if (!widget.courseAvailableList.remove(n)) widget.courseAvailableList.add(n);
+              })) else ListTile(
               title: Wrap(
                 spacing: 10,
                 runSpacing: 10,
@@ -197,7 +203,7 @@ class _ManuallyAddCourseDialogState extends State<ManuallyAddCourseDialog> {
                     .toList(growable: false),
               ),
             ),
-            if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
+            if (PlatformX.isHarmonyOS) const SizedBox(height: 8) else if (!PlatformX.isMaterial(context)) const SizedBox(height: 2),
             TextField(
               readOnly: true,
               decoration: InputDecoration(
@@ -356,7 +362,9 @@ class _SelectSlotsDialogState extends State<_SelectSlotsDialog> {
     return PlatformAlertDialog(
       content: Column(
         children: [
-          Wrap(
+          if (PlatformX.isHarmonyOS) HarmonyFilters<int>(values: List.generate(7, (i) => i), wrap: true, padding: EdgeInsets.zero,
+            label: Constant.weekDay, selected: (day) => day == selectedWeekDay, choose: (day) => setState(() => selectedWeekDay = day))
+          else Wrap(
             spacing: 10,
             runSpacing: 10,
             children: List.generate(
@@ -392,7 +400,10 @@ class _SelectSlotsDialogState extends State<_SelectSlotsDialog> {
             ),
           ),
           const SizedBox(height: 20),
-          Wrap(
+          if (PlatformX.isHarmonyOS) HarmonyFilters<int>(values: List.generate(selectedSlots.length, (i) => i), wrap: true,
+            padding: EdgeInsets.zero, label: (i) => '${i + 1}', selected: (i) => selectedSlots[i],
+            choose: (i) => setState(() => selectedSlots[i] = !selectedSlots[i]))
+          else Wrap(
             spacing: 10,
             runSpacing: 10,
             children: selectedSlots
