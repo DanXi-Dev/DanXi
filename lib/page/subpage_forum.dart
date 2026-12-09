@@ -361,6 +361,8 @@ enum PostsType {
 /// the posts which is created by the user (whether it is false or true).
 /// [String] tagFilter: if [tagFilter] is not null, it means this page is showing
 /// the posts which is tagged with [tagFilter].
+/// [(DateTime?, DateTime?)] searchDateRange: optional date range filter used
+/// together with [tagFilter].
 ///
 class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
   /// Unrelated to the state.
@@ -376,6 +378,8 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
   final GlobalKey<AutoBannerState> bannerKey = GlobalKey<AutoBannerState>();
 
   String? _tagFilter;
+  DateTime? _createdAfter; // inclusive
+  DateTime? _createdBefore; // exclusive
   PostsType _postsType = PostsType.NORMAL_POSTS;
 
   ListDelegate? _delegate;
@@ -452,17 +456,27 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
             : loadedPost;
       case PostsType.FILTER_BY_TAG:
       case PostsType.NORMAL_POSTS:
+        final bool byDate = _createdAfter != null || _createdBefore != null;
         List<OTHole>? loadedPost = await adaptLayer
             .generateReceiver(listViewController, (lastElement) {
-          final SortOrder sortOrder =
-              context.read<SettingsProvider>().forumSortOrder ??
-                  SortOrder.LAST_REPLIED;
+          final SortOrder sortOrder = byDate
+              ? SortOrder.LAST_CREATED
+              : (context.read<SettingsProvider>().forumSortOrder ??
+                  SortOrder.LAST_REPLIED);
+          if (lastElement != null &&
+              _createdAfter != null &&
+              DateTime.parse(lastElement.time_created!)
+                  .isBefore(_createdAfter!)) {
+            return Future.value(<OTHole>[]);
+          }
           DateTime time = DateTime.now();
           if (lastElement != null) {
             time = DateTime.parse(switch (sortOrder) {
               SortOrder.LAST_CREATED => lastElement.time_created!,
               SortOrder.LAST_REPLIED => lastElement.time_updated!
             });
+          } else if (_createdBefore?.isBefore(time) ?? false) {
+            time = _createdBefore!;
           }
 
           final DivisionIdentifier? requestDivisionId =
@@ -479,6 +493,16 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
         // Update the cursor before filtering so that it advances
         // even if all items are filtered out.
         if (loadedPost != null) adaptLayer.updateCursor(loadedPost);
+
+        if (byDate && loadedPost != null) {
+          loadedPost.removeWhere((element) {
+            final created = DateTime.tryParse(element.time_created ?? '');
+            if (created == null) return false;
+            return (_createdAfter != null &&
+                    created.isBefore(_createdAfter!)) ||
+                (_createdBefore != null && !created.isBefore(_createdBefore!));
+          });
+        }
 
         // Remove posts of which the first floor is empty (aka hidden)
         loadedPost?.removeWhere(
@@ -628,6 +652,14 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
       if (widget.arguments?.containsKey('tagFilter') ?? false) {
         _tagFilter = widget.arguments!['tagFilter'];
       }
+      final range =
+          widget.arguments?['searchDateRange'] as (DateTime?, DateTime?)?;
+      if (_tagFilter != null && range != null) {
+        _createdAfter = range.$1;
+        if (range.$2 case final end?) {
+          _createdBefore = DateTime(end.year, end.month, end.day + 1);
+        }
+      }
       if (_tagFilter != null) {
         _postsType = PostsType.FILTER_BY_TAG;
       } else if (widget.arguments?.containsKey('showSubscribedDiscussion') ??
@@ -763,6 +795,37 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
     );
   }
 
+  Widget _buildDateRangeBanner(BuildContext context) {
+    final formatter = DateFormat('yyyy-MM-dd');
+    final startText = _createdAfter == null
+        ? S.of(context).select_date_range_far_past
+        : formatter.format(_createdAfter!);
+    final endText = _createdBefore == null
+        ? S.of(context).select_date_range_now
+        : formatter.format(_createdBefore!.subtract(const Duration(days: 1)));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.calendar_month,
+            size: 16,
+            color: Theme.of(context).hintColor,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$startText ~ $endText',
+            style: TextStyle(
+              fontSize: 13,
+              color: Theme.of(context).hintColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildOTListView(BuildContext context, {EdgeInsets? padding}) =>
       PagedListView<OTHole>(
         noneItem: OTHole.DUMMY_POST,
@@ -792,7 +855,9 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
                     }
                   }),
               _autoPinnedPosts(),
-            ]
+            ],
+            if (_createdAfter != null || _createdBefore != null)
+              _buildDateRangeBanner(context),
           ],
         ),
         loadingBuilder: (BuildContext context) => Container(

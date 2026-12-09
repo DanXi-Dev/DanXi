@@ -119,8 +119,10 @@ class _OTSearchPageState extends State<OTSearchPage> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 children: suggestionProviders
-                    .map((e) =>
-                        e.call(context, value.text, (startDate, endDate)))
+                    .map((e) => e.call(
+                        context,
+                        value.text,
+                        enableDateRange ? (startDate, endDate) : (null, null)))
                     .toList(),
               ),
       );
@@ -364,7 +366,10 @@ Widget searchByTag(BuildContext context, String searchKeyword,
                       HapticFeedbackUtil.light();
                       submit(context, searchKeyword);
                       smartNavigatorPush(context, '/bbs/discussions',
-                          arguments: {"tagFilter": e.name},
+                          arguments: {
+                            "tagFilter": e.name,
+                            "searchDateRange": dateRange,
+                          },
                           forcePushOnMainNavigator: true);
                     },
                   ))
