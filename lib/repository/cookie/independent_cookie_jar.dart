@@ -29,6 +29,21 @@ typedef CookieStorageKey = ({
   String name,
 });
 
+class CookieScope {
+  const CookieScope();
+
+  bool matchesDomain(String host, String domain) => host.contains(domain);
+  bool matchesPath(String path, String scope) => path.toLowerCase().contains(scope);
+  String normalizeDomain(String domain) => domain;
+  bool accepts(Uri uri, CookieStorageKey key) => true;
+
+  String storagePath(Uri uri, Cookie cookie, bool domainCookie) =>
+      cookie.path ?? (domainCookie || uri.path.isEmpty ? '/' : uri.path);
+
+  bool canSend(String scheme, Cookie cookie, bool expired) =>
+      (cookie.secure && scheme == 'https') || !expired;
+}
+
 /// A copy of [DefaultCookieJar], but with an independent cookie storage.
 class IndependentCookieJar implements CookieJar {
   /// A array to save cookies.
@@ -40,23 +55,29 @@ class IndependentCookieJar implements CookieJar {
   /// These cookies are private for each host name.
   ///
   final List<
-          Map<
-              String?, //domain or host
-              Map<
-                  String, //path
-                  Map<
-                      String, //cookie name
-                      SerializableCookie //cookie
-                      >>>> _cookies =
-      <Map<String?, Map<String, Map<String, SerializableCookie>>>>[
+    Map<
+      String?, //domain or host
+      Map<
+        String, //path
+        Map<
+          String, //cookie name
+          SerializableCookie //cookie
+        >
+      >
+    >
+  >
+  _cookies = <Map<String?, Map<String, Map<String, SerializableCookie>>>>[
     <String?, Map<String, Map<String, SerializableCookie>>>{},
-    <String?, Map<String, Map<String, SerializableCookie>>>{}
+    <String?, Map<String, Map<String, SerializableCookie>>>{},
   ];
 
-  IndependentCookieJar({this.ignoreExpires = false});
+  IndependentCookieJar({this.ignoreExpires = false, CookieScope scope = const CookieScope()})
+      : _scope = scope;
+
+  final CookieScope _scope;
 
   Map<String?, Map<String, Map<String, SerializableCookie>>>
-      get domainCookies => _cookies[0];
+  get domainCookies => _cookies[0];
 
   Map<String?, Map<String, Map<String, SerializableCookie>>> get hostCookies =>
       _cookies[1];
@@ -69,12 +90,12 @@ class IndependentCookieJar implements CookieJar {
     final hostname = uri.host;
     for (final domain in hostCookies.keys) {
       if (hostname == domain) {
-        final cookies =
-            hostCookies[domain]!.cast<String, Map<String, dynamic>>();
+        final cookies = hostCookies[domain]!
+            .cast<String, Map<String, dynamic>>();
         var keys = cookies.keys.toList()
           ..sort((a, b) => b.length.compareTo(a.length));
         for (final path in keys) {
-          if (urlPath.toLowerCase().contains(path)) {
+          if (_scope.matchesPath(urlPath, path)) {
             final values = cookies[path]!;
             for (final key in values.keys) {
               final SerializableCookie cookie = values[key];
@@ -96,11 +117,13 @@ class IndependentCookieJar implements CookieJar {
       }
     }
     // Load cookies with "domain" attribute, Ignore port.
-    domainCookies.forEach(
-        (String? domain, Map<String, Map<String, SerializableCookie>> cookies) {
-      if (uri.host.contains(domain!)) {
+    domainCookies.forEach((
+      String? domain,
+      Map<String, Map<String, SerializableCookie>> cookies,
+    ) {
+      if (domain != null && _scope.matchesDomain(hostname, domain)) {
         cookies.forEach((String path, Map<String, SerializableCookie> values) {
-          if (urlPath.toLowerCase().contains(path)) {
+          if (_scope.matchesPath(urlPath, path)) {
             values.forEach((String key, SerializableCookie v) {
               if (_check(uri.scheme, v)) {
                 _onCookieLoaded((
@@ -125,7 +148,9 @@ class IndependentCookieJar implements CookieJar {
   @override
   Future<void> saveFromResponse(Uri uri, List<Cookie> cookies) async {
     for (final cookie in cookies) {
-      await replaceCookie(cookieStorageKey(uri, cookie), cookie);
+      final key = cookieStorageKey(uri, cookie);
+      if (!_scope.accepts(uri, key)) continue;
+      await replaceCookie(key, cookie);
     }
   }
 
@@ -137,6 +162,7 @@ class IndependentCookieJar implements CookieJar {
       if (domain.startsWith('.')) {
         domain = domain.substring(1);
       }
+      domain = _scope.normalizeDomain(domain);
     } else {
       // Save cookies without "domain" attribute
       domain = uri.host;
@@ -144,9 +170,7 @@ class IndependentCookieJar implements CookieJar {
     return (
       domainCookie: domainCookie,
       domain: domain,
-      path:
-          cookie.path ??
-          (domainCookie ? '/' : (uri.path.isEmpty ? '/' : uri.path)),
+      path: _scope.storagePath(uri, cookie, domainCookie),
       name: cookie.name,
     );
   }
@@ -191,8 +215,9 @@ class IndependentCookieJar implements CookieJar {
     hostCookies.remove(host);
     if (withDomainSharedCookie) {
       domainCookies.removeWhere(
-          (String? domain, Map<String, Map<String, SerializableCookie>> v) =>
-              uri.host.contains(domain!));
+        (String? domain, Map<String, Map<String, SerializableCookie>> v) =>
+            domain != null && _scope.matchesDomain(host, domain),
+      );
     }
   }
 
@@ -207,12 +232,11 @@ class IndependentCookieJar implements CookieJar {
     return ignoreExpires ? false : cookie!.isExpired();
   }
 
-  bool _check(String scheme, SerializableCookie cookie) {
-    return cookie.cookie.secure && scheme == 'https' || !_isExpired(cookie);
-  }
+  bool _check(String scheme, SerializableCookie cookie) =>
+      _scope.canSend(scheme, cookie.cookie, _isExpired(cookie));
 
   factory IndependentCookieJar.createFrom(IndependentCookieJar otherJar) =>
-      IndependentCookieJar()..cloneFrom(otherJar);
+      IndependentCookieJar(scope: otherJar._scope)..cloneFrom(otherJar);
 
   /// Clone cookies from [otherJar] to this jar.
   ///
@@ -223,16 +247,18 @@ class IndependentCookieJar implements CookieJar {
   }
 
   static void _deepClone(
-      Map<String?, Map<String, Map<String, SerializableCookie>>> from,
-      Map<String?, Map<String, Map<String, SerializableCookie>>> to) {
+    Map<String?, Map<String, Map<String, SerializableCookie>>> from,
+    Map<String?, Map<String, Map<String, SerializableCookie>>> to,
+  ) {
     to.clear();
     from.forEach((host, value) {
       to[host] = {};
       value.forEach((path, value) {
         to[host]![path] = {};
         value.forEach((cookieName, value) {
-          to[host]![path]![cookieName] =
-              SerializableCookie.fromJson(value.toJson());
+          to[host]![path]![cookieName] = SerializableCookie.fromJson(
+            value.toJson(),
+          );
         });
       });
     });
@@ -241,16 +267,24 @@ class IndependentCookieJar implements CookieJar {
   @override
   final bool ignoreExpires;
 
-  Set<CookieStorageKey> deleteCookiesByName(String name) {
+  Set<CookieStorageKey> deleteCookiesByName(
+    String name, {
+    Uri? forUri,
+  }) {
     final deletedKeys = <CookieStorageKey>{};
+    final requestPath = forUri == null || forUri.path.isEmpty
+        ? '/'
+        : forUri.path;
     for (final domain in hostCookies.keys) {
+      if (domain == null || (forUri != null && domain != forUri.host)) continue;
       final cookies = hostCookies[domain]!;
       for (final path in cookies.keys) {
+        if (forUri != null && !_scope.matchesPath(requestPath, path)) continue;
         final values = cookies[path]!;
         if (values.remove(name) != null) {
           deletedKeys.add((
             domainCookie: false,
-            domain: domain!,
+            domain: domain,
             path: path,
             name: name,
           ));
@@ -258,13 +292,18 @@ class IndependentCookieJar implements CookieJar {
       }
     }
     for (final domain in domainCookies.keys) {
+      if (domain == null ||
+          (forUri != null && !_scope.matchesDomain(forUri.host, domain))) {
+        continue;
+      }
       final cookies = domainCookies[domain]!;
       for (final path in cookies.keys) {
+        if (forUri != null && !_scope.matchesPath(requestPath, path)) continue;
         final values = cookies[path]!;
         if (values.remove(name) != null) {
           deletedKeys.add((
             domainCookie: true,
-            domain: domain!,
+            domain: domain,
             path: path,
             name: name,
           ));
@@ -278,9 +317,12 @@ class IndependentCookieJar implements CookieJar {
 /// An isolated cookie snapshot that records the keys used during a login.
 class TransactionalCookieJar extends IndependentCookieJar {
   final Set<CookieStorageKey> touchedKeys = <CookieStorageKey>{};
+  final int startEpoch;
 
-  TransactionalCookieJar.from(IndependentCookieJar source)
-    : super(ignoreExpires: source.ignoreExpires) {
+  TransactionalCookieJar.from(
+    IndependentCookieJar source, {
+    this.startEpoch = 0,
+  }) : super(ignoreExpires: source.ignoreExpires, scope: source._scope) {
     cloneFrom(source);
   }
 
@@ -294,8 +336,11 @@ class TransactionalCookieJar extends IndependentCookieJar {
   }
 
   @override
-  Set<CookieStorageKey> deleteCookiesByName(String name) {
-    final deletedKeys = super.deleteCookiesByName(name);
+  Set<CookieStorageKey> deleteCookiesByName(
+    String name, {
+    Uri? forUri,
+  }) {
+    final deletedKeys = super.deleteCookiesByName(name, forUri: forUri);
     touchedKeys.addAll(deletedKeys);
     return deletedKeys;
   }

@@ -14,6 +14,7 @@
  *     You should have received a copy of the GNU General Public License
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'package:collection/collection.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
@@ -55,7 +56,7 @@ class GpaTablePage extends HookConsumerWidget {
       appBar: PlatformAppBarX(
         title: Text(S.of(context).your_gpa),
         trailingActions: [
-          PlatformIconButton(
+          if (!PlatformX.isHarmonyOS) PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: Icon(
               PlatformX.isMaterial(context)
@@ -74,7 +75,13 @@ class GpaTablePage extends HookConsumerWidget {
       ),
       body: SafeArea(
         bottom: false,
-        child: SingleChildScrollView(
+        child: PlatformX.isHarmonyOS ? Column(children: [
+          Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: HarmonySegment<bool>(values: const [false, true], value: inSameMajor.value,
+              label: (major) => major ? (userGpa?.major ?? S.of(context).major) : S.of(context).all,
+              select: (major) => inSameMajor.value = major)),
+          Expanded(child: ListView(children: _harmonyRanks(context, inSameMajor.value ? sameMajorGpaList : fullGpaList, userGpa))),
+        ]) : SingleChildScrollView(
           padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
           controller: PrimaryScrollController.of(context),
           child: Table(
@@ -87,6 +94,21 @@ class GpaTablePage extends HookConsumerWidget {
         ),
       ),
     );
+  }
+
+  List<Widget> _harmonyRanks(BuildContext context, List<GpaListItem> entries, GpaListItem? own) {
+    final strings = S.of(context);
+    var ordinal = 1;
+    final rows = <Widget>[];
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      if (i == 0 || entries[i-1].rank != entry.rank) ordinal = i + 1;
+      rows.add(HarmonyReadingRow(title: entry.major, detail: '${strings.rank} ${entry.rank}  ·  ${strings.credits} ${entry.credits}',
+        subtitle: '${strings.percentile} ${(100 * ordinal / entries.length).toStringAsFixed(2)}%',
+        trailing: Text(entry.gpa, style: Theme.of(context).textTheme.titleLarge?.copyWith(
+          color: identical(own, entry) ? Theme.of(context).colorScheme.primary : null))));
+    }
+    return rows;
   }
 
   List<TableRow> _buildGpaRow(

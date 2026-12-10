@@ -16,6 +16,7 @@
  */
 
 import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/repository/forum/forum_repository.dart';
 import 'package:dan_xi/util/haptic_feedback_util.dart';
@@ -83,6 +84,7 @@ class PagedListView<T> extends StatefulWidget {
 
   /// The scrollController of the ListView. If not set, it will be PrimaryScrollController.
   final ScrollController? scrollController;
+  final ScrollPhysics physics;
 
   /// Should add a scrollbar or not. If true, [scrollController] may not be null.
   final bool withScrollbar;
@@ -110,6 +112,7 @@ class PagedListView<T> extends StatefulWidget {
       required this.endBuilder,
       this.dataReceiver,
       this.scrollController,
+      this.physics = const AlwaysScrollableScrollPhysics(),
       this.withScrollbar = false,
       this.allDataReceiver,
       this.noneItem,
@@ -145,6 +148,7 @@ class PagedListViewState<T> extends State<PagedListView<T>>
   GlobalKey<dynamic> headKey = GlobalKey();
   List<StateKey<T>> valueKeys = [];
   Future<List<T>?>? _futureData;
+  Future<List<T>?>? _appliedPage;
 
   Function()? _loadCompleteCallback;
 
@@ -200,6 +204,12 @@ class PagedListViewState<T> extends State<PagedListView<T>>
           });
           _isRefreshing = false;
           _hasError = false;
+
+          // A parent rebuild can deliver the same snapshot after a row was removed.
+          if (PlatformX.isHarmonyOS) {
+            if (identical(_appliedPage, _futureData)) return _buildListView();
+            _appliedPage = _futureData;
+          }
 
           // Process with [noneItem]
           if (snapshot.data!.length == 1 &&
@@ -302,7 +312,7 @@ class PagedListViewState<T> extends State<PagedListView<T>>
         key: _scrollKey,
         controller: widget.scrollController,
         listController: currentListController,
-        physics: const AlwaysScrollableScrollPhysics(),
+        physics: widget.physics,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [
           if (_hasHeadWidget) _headBuilderWithKey(context),
@@ -317,7 +327,7 @@ class PagedListViewState<T> extends State<PagedListView<T>>
       padding: widget.padding,
       controller: widget.scrollController,
       listController: currentListController,
-      physics: const AlwaysScrollableScrollPhysics(),
+      physics: widget.physics,
       itemCount: _calculateRealWidgetCount(),
       itemBuilder: (context, index) => _getListItemAt(index, snapshot),
     );
@@ -400,6 +410,7 @@ class PagedListViewState<T> extends State<PagedListView<T>>
 
   // [queueDataClear] indicates where to replace the data when load completed (aka queued), or to cleat it immediately
   void initialize({bool useInitialData = true, bool queueDataClear = false}) {
+    _appliedPage = null;
     _hasHeadWidget = widget.headBuilder != null;
     if (queueDataClear) {
       _dataClearQueued = true;
@@ -464,6 +475,15 @@ class PagedListViewState<T> extends State<PagedListView<T>>
   void replaceDataInRangeWith(Iterable<T> data, int start) {
     setState(() {
       _data.setAll(start, data);
+    });
+  }
+
+  void removeItem(T item) {
+    final index = _data.indexOf(item);
+    if (index < 0) return;
+    setState(() {
+      _data.removeAt(index);
+      valueKeys.removeAt(index);
     });
   }
 
@@ -612,6 +632,8 @@ class PagedListViewController<T> implements ListProvider<T> {
   void replaceDataInRangeWith(Iterable<T> data, int start) {
     _state.replaceDataInRangeWith(data, start);
   }
+
+  void removeItem(T item) => _state.removeItem(item);
 
   void replaceDatumWith(T oldData, T newData) {
     _state.replaceDatumWith(newData, _state._data.indexOf(oldData));

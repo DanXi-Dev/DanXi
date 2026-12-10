@@ -34,9 +34,43 @@ class RandomReviewWidgets extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return _harmonyReview(context);
     return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: _buildCard(context));
+  }
+
+  Widget _harmonyReview(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final course = review.course;
+    final metadata = [
+      if (course?.department?.isNotEmpty == true) course!.department!,
+      if (course?.code?.isNotEmpty == true) course!.code!,
+      if (course?.credit != null) '${course!.credit!.toStringAsFixed(1)} ${S.of(context).credits}',
+    ];
+    return Card(clipBehavior: Clip.antiAlias, child: InkWell(
+      onTap: onTap,
+      child: Padding(padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(child: Text(course?.name ?? S.of(context).curriculum_details,
+              style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600))),
+            Icon(Icons.chevron_right_rounded, size: 21, color: colors.onSurfaceVariant),
+          ]),
+          if (metadata.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6),
+            child: Text(metadata.join('  ·  '), style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant))),
+          const Padding(padding: EdgeInsets.symmetric(vertical: 15), child: Divider()),
+          if (review.title?.trim().isNotEmpty == true) Padding(padding: const EdgeInsets.only(bottom: 6),
+            child: Text(review.title!, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600))),
+          Text(review.content ?? '', maxLines: 9, overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyLarge?.copyWith(height: 1.58)),
+          if (review.remark != null) Padding(padding: const EdgeInsets.only(top: 12), child: Row(children: [
+            Icon(Icons.thumb_up_outlined, size: 15, color: colors.onSurfaceVariant), const SizedBox(width: 5),
+            Text('${review.remark}', style: theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+          ])),
+        ])),
+    ));
   }
 
   Card _buildCard(BuildContext context) {

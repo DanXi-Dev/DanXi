@@ -20,6 +20,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:encrypt_shared_preferences/provider.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
@@ -78,11 +79,20 @@ class XSharedPreferences {
   static Future<XSharedPreferences> _initialize() async {
     try {
       final instance = XSharedPreferences._();
-      final sharedPreferences = await SharedPreferences.getInstance();
-      // Recover storage upgrades that explicitly report lost key material.
-      await instance._recoverFromUnreadableSecureStorage(sharedPreferences);
-
-      String? key = await instance._keyStore.read(key: KEY_CIPHER);
+      final SharedPreferences sharedPreferences;
+      String? key;
+      if (PlatformX.isHarmonyOS) {
+        // Preferences and the Asset Store use independent platform services.
+        (sharedPreferences, key) = await (
+          SharedPreferences.getInstance(),
+          HarmonyPlatform.readSecret(KEY_CIPHER),
+        ).wait;
+      } else {
+        sharedPreferences = await SharedPreferences.getInstance();
+        // Recover storage upgrades that explicitly report lost key material.
+        await instance._recoverFromUnreadableSecureStorage(sharedPreferences);
+        key = await instance._keyStore.read(key: KEY_CIPHER);
+      }
       if (key == null) {
         // A backup restore can leave only ciphertext behind while secure
         // storage is empty, which is not reported as upgrade data loss.
@@ -94,7 +104,11 @@ class XSharedPreferences {
           await _clearSharedPreferences(sharedPreferences);
         }
         key = _generateKey();
-        await instance._keyStore.write(key: KEY_CIPHER, value: key);
+        if (PlatformX.isHarmonyOS) {
+          key = await HarmonyPlatform.createSecretIfAbsent(KEY_CIPHER, key);
+        } else {
+          await instance._keyStore.write(key: KEY_CIPHER, value: key);
+        }
       }
       // initialize the encrypted preferences.
       await EncryptedSharedPreferences.initialize(key,

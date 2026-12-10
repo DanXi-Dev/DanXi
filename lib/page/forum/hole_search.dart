@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
 import 'dart:io';
 
 import 'package:dan_xi/generated/l10n.dart';
@@ -35,7 +37,7 @@ import 'package:dan_xi/widget/forum/forum_widgets.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -60,6 +62,12 @@ class _OTSearchPageState extends State<OTSearchPage> {
 
   /// The text user inputs.
   final TextEditingController _searchFieldController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchFieldController.dispose();
+    super.dispose();
+  }
 
   /// Date range.
   DateTime? startDate, endDate;
@@ -112,7 +120,18 @@ class _OTSearchPageState extends State<OTSearchPage> {
   Widget buildSearchSuggestion(BuildContext context) =>
       Consumer<TextEditingValue>(
         builder: (context, value, child) => value.text.isEmpty
-            ? _buildSearchHistory(context)
+            ? (PlatformX.isHarmonyOS ? Selector<SettingsProvider, List<String>>(
+                selector: (_, model) => model.searchHistory,
+                builder: (context, history, _) => history.isEmpty ? const SizedBox.shrink() : ListView(children: [
+                  Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: HarmonySectionHeading(S.of(context).history, action: TextButton(child: Text(S.of(context).clear),
+                      onPressed: () => SettingsProvider.getInstance().searchHistory = null))),
+                  Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Wrap(spacing: 8, runSpacing: 8,
+                    children: [for (final term in history) ActionChip(label: Text(term),
+                      backgroundColor: Theme.of(context).cardColor, shape: const StadiumBorder(), side: BorderSide.none,
+                      onPressed: () => _searchFieldController.value = TextEditingValue(text: term,
+                        selection: TextSelection.collapsed(offset: term.length)))])),
+                ])) : _buildSearchHistory(context))
             : ListView(
                 primary: false,
                 shrinkWrap: true,
@@ -193,8 +212,8 @@ class _OTSearchPageState extends State<OTSearchPage> {
                       ],
                       content: StatefulBuilder(
                         builder: (context, setState) {
-                          return Row(
-                            mainAxisSize: MainAxisSize.min,
+                          return Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(S.of(context).select_date_range_from),
                               PlatformTextButton(
@@ -247,7 +266,11 @@ class _OTSearchPageState extends State<OTSearchPage> {
               child: Padding(
                 padding: Theme.of(context).cardTheme.margin ??
                     const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                child: PlatformTextField(
+                child: PlatformX.isHarmonyOS ? HarmonySearchField(controller: _searchFieldController, autofocus: true,
+                  hint: S.of(context).search_hint, onClear: _searchFieldController.clear,
+                  onSubmitted: (text) {
+                    if (text.trim().isNotEmpty) _openTextResults(context, text.trim(), (startDate, endDate), false);
+                  }) : PlatformTextField(
                   autofocus: true,
                   controller: _searchFieldController,
                   hintText: S.of(context).search_hint,
@@ -282,7 +305,13 @@ Widget searchByTextGeneral(
       leading: PlatformX.isMaterial(context)
           ? const Icon(Icons.text_fields)
           : const Icon(CupertinoIcons.search),
-      onTap: () async {
+      onTap: () => _openTextResults(context, searchKeyword, dateRange, accurate),
+    );
+  });
+}
+
+Future<void> _openTextResults(BuildContext context, String searchKeyword,
+    (DateTime?, DateTime?) dateRange, bool accurate) async {
         HapticFeedbackUtil.light();
         submit(context, searchKeyword);
         bool isCareWordsDetected = await detectCareWords(searchKeyword);
@@ -296,9 +325,6 @@ Widget searchByTextGeneral(
           "searchDateRange": dateRange,
           "searchAccurate": accurate,
         });
-      },
-    );
-  });
 }
 
 SearchSuggestionProvider searchByText = (context, searchKeyword, dateRange) =>
@@ -383,7 +409,7 @@ Widget searchByTag(BuildContext context, String searchKeyword,
 /// Go to the post page with specific pid.
 Future<void> goToPIDResultPage(BuildContext context, int pid) async {
   ProgressFuture progressDialog =
-      showProgressDialog(loadingText: S.of(context).loading, context: context);
+      showDanxiProgressDialog(loadingText: S.of(context).loading, context: context);
   try {
     final OTHole? post = await ForumRepository.getInstance().loadHoleById(pid);
     smartNavigatorPush(context, "/bbs/postDetail", arguments: {
@@ -404,7 +430,7 @@ Future<void> goToPIDResultPage(BuildContext context, int pid) async {
 
 Future<void> goToFloorIdResultPage(BuildContext context, int floorId) async {
   ProgressFuture progressDialog =
-      showProgressDialog(loadingText: S.of(context).loading, context: context);
+      showDanxiProgressDialog(loadingText: S.of(context).loading, context: context);
   try {
     final floor = (await ForumRepository.getInstance().loadFloorById(floorId))!;
     OTFloorMentionWidget.showFloorDetail(context, floor);

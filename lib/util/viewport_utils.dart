@@ -29,7 +29,7 @@ class ViewportUtils {
       Size(getMainNavigatorWidth(context), getMainNavigatorHeight(context));
 
   static double getMainNavigatorWidth(BuildContext context) => isTablet(context)
-      ? kTabletMasterContainerWidth
+      ? masterPaneWidth(context)
       : getViewportWidth(context);
 
   static double getMainNavigatorHeight(BuildContext context) =>

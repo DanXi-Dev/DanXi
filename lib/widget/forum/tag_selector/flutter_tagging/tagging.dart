@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 import 'dart:async';
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_typeahead/flutter_typeahead.dart';
@@ -205,7 +207,7 @@ class FlutterTaggingState<T extends Taggable> extends State<FlutterTagging<T>> {
           transitionBuilder: widget.transitionBuilder,
           loadingBuilder: (context) =>
               widget.loadingBuilder?.call(context) ??
-              const SizedBox(height: 3.0, child: LinearProgressIndicator()),
+              (PlatformX.isHarmonyOS ? const Center(child: DanxiLoading(size: 20)) : const SizedBox(height: 3.0, child: LinearProgressIndicator())),
           emptyBuilder: widget.emptyBuilder,
           controller: _textController,
           focusNode: _focusNode,
@@ -214,7 +216,7 @@ class FlutterTaggingState<T extends Taggable> extends State<FlutterTagging<T>> {
               controller: controller,
               focusNode: focusNode,
               enabled: widget.textFieldConfiguration.enabled,
-              autofocus: true,
+              autofocus: widget.textFieldConfiguration.autofocus,
               decoration: widget.textFieldConfiguration.decoration,
             );
           },

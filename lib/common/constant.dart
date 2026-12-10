@@ -101,6 +101,10 @@ class Constant {
 
   static const String TERMS_AND_CONDITIONS_URL =
       "https://danxi.fduhole.com/doc";
+  static const String APP_USER_AGREEMENT_URL =
+      "https://danxi.fduhole.com/doc/app-terms-and-condition";
+  static const String APP_PRIVACY_POLICY_URL =
+      "https://danxi.fduhole.com/doc/app-privacy";
 
   static const LINKIFY_THEME =
       TextStyle(color: Colors.blue, decoration: TextDecoration.none);
@@ -248,25 +252,29 @@ class Constant {
     return names;
   }
 
+  static List<DashboardCard> get defaultHarmonyCampusCards => [
+    for (final name in [
+      'bus_feature', 'ecard_balance_feature', 'dorm_electricity_feature',
+      'empty_classroom_feature', 'fudan_library_crowdedness_feature', 'aao_notice_feature',
+    ]) DashboardCard(name, null, null, true),
+    for (final name in ['next_course_feature','dining_hall_crowdedness_feature','pe_feature','welcome_feature'])
+      DashboardCard(name, null, null, false),
+  ];
+
   /// A default dashboard card list to be shown on the initial startup.
   ///
   /// It will be overwritten by data stored with key [SettingsProvider.KEY_DASHBOARD_WIDGETS].
-  static List<DashboardCard> defaultDashboardCardList = List.unmodifiable([
-    DashboardCard(FEATURE_NEW_CARD, null, null, true),
-    DashboardCard("welcome_feature", null, null, true),
-    DashboardCard("next_course_feature", null, null, true),
-    DashboardCard(FEATURE_DIVIDER, null, null, true),
-    DashboardCard("ecard_balance_feature", null, null, true),
-    DashboardCard("dining_hall_crowdedness_feature", null, null, true),
-    DashboardCard("fudan_library_crowdedness_feature", null, null, true),
-    DashboardCard("aao_notice_feature", null, null, true),
-    DashboardCard("empty_classroom_feature", null, null, true),
-    DashboardCard("dorm_electricity_feature", null, null, true),
-    DashboardCard("bus_feature", null, null, true),
-    DashboardCard("pe_feature", null, null, true),
-    DashboardCard(FEATURE_NEW_CARD, null, null, true),
-    DashboardCard("qr_feature", null, null, true),
-  ]);
+  static List<DashboardCard> get defaultDashboardCardList {
+    if (PlatformX.isHarmonyOS) return defaultHarmonyCampusCards;
+    return [
+      for (final name in [
+        FEATURE_NEW_CARD, 'welcome_feature', 'next_course_feature', FEATURE_DIVIDER,
+        'ecard_balance_feature', 'dining_hall_crowdedness_feature', 'fudan_library_crowdedness_feature',
+        'aao_notice_feature', 'empty_classroom_feature', 'dorm_electricity_feature',
+        'bus_feature', 'pe_feature', FEATURE_NEW_CARD, 'qr_feature',
+      ]) DashboardCard(name, null, null, true),
+    ];
+  }
 
   /// Information about developers.
   ///
@@ -641,6 +649,11 @@ extension CampusEx on Campus? {
         return ['?'];
     }
   }
+
+  /// The campus board presents numbered buildings before the Guanghua wings.
+  List<String> get roomFilterBuildings => this == Campus.HANDAN_CAMPUS
+      ? const ['H2', 'H3', 'H4', 'H5', 'H6', 'HGX', 'HGD']
+      : getTeachingBuildings();
 
   /// Get the i18n name of this campus for display.
   String displayTitle(BuildContext context) {

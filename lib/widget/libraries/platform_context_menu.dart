@@ -15,9 +15,11 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_menu.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
+import 'package:dan_xi/platform/harmony/harmony_dialogs.dart';
 
 class PlatformContextMenu extends StatelessWidget {
   final Widget? cancelButton;
@@ -32,6 +34,12 @@ class PlatformContextMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      return SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [for (var i = 0; i < actions.length; i++) ...[
+          if (i > 0) const Divider(indent: 20, endIndent: 20), actions[i],
+        ]]));
+    }
     Widget widget = PlatformWidget(
         cupertino: (_, __) => CupertinoActionSheet(
               actions: actions,
@@ -159,6 +167,10 @@ class PlatformPopupMenuX extends StatelessWidget {
   }
 
   Widget _materialPopupMenuButton(BuildContext context) {
+    if (PlatformX.isHarmonyOS) {
+      return IconButton(icon: icon, tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+        onPressed: () => openFromTitleBar(context));
+    }
     final data = material?.call(context, platform(context));
 
     return PopupMenuButton<PopupMenuOption>(
@@ -197,5 +209,28 @@ class PlatformPopupMenuX extends StatelessWidget {
       shape: data?.shape,
       child: data?.child,
     );
+  }
+
+  Future<void> openFromTitleBar(BuildContext context, {String? anchor}) async {
+    final data = material?.call(context, platform(context));
+    final items = data?.itemBuilder?.call(context);
+    final entries = <HarmonyMenuItem<PopupMenuOption>>[];
+    if (items != null) {
+      for (final row in items.whereType<PopupMenuItem<PopupMenuOption>>()) {
+        final option = row.value;
+        if (option == null) continue;
+        entries.add(HarmonyMenuItem(option, option.label ?? '', enabled: row.enabled,
+          checked: option == data?.initialValue || (row is CheckedPopupMenuItem && (row as CheckedPopupMenuItem).checked),
+          onTap: row.onTap));
+      }
+    } else {
+      for (final option in options) {
+        final props = option.material?.call(context, platform(context));
+        entries.add(HarmonyMenuItem(option, option.label ?? '', enabled: props?.enabled ?? true,
+          checked: option == data?.initialValue, onTap: props?.onTap));
+      }
+    }
+    final option = await showHarmonyMenu(context, entries, anchor: anchor);
+    if (context.mounted && option != null) option.onTap?.call(option);
   }
 }

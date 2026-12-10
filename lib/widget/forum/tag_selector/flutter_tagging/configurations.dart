@@ -410,19 +410,23 @@ class SuggestionsBoxConfiguration<T> {
 class TextFieldConfiguration {
   final InputDecoration? decoration;
   final bool enabled;
+  final bool autofocus;
 
   const TextFieldConfiguration({
     this.decoration,
     this.enabled = true,
+    this.autofocus = true,
   });
 
   TextFieldConfiguration copyWith({
     InputDecoration? decoration,
     bool? enabled,
+    bool? autofocus,
   }) {
     return TextFieldConfiguration(
       decoration: decoration ?? this.decoration,
       enabled: enabled ?? this.enabled,
+      autofocus: autofocus ?? this.autofocus,
     );
   }
 }

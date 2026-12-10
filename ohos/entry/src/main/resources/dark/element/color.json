@@ -1,0 +1,10 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#101113"
+    },
+    { "name": "timetable_widget_background", "value": "#202638" },
+    { "name": "timetable_widget_accent", "value": "#78AAFF" }
+  ]
+}

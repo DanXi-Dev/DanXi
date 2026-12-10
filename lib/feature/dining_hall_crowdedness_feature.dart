@@ -34,15 +34,29 @@ class DiningHallCrowdednessFeature extends Feature {
   String? _leastCrowdedCanteen;
   String? _mostCrowdedCanteen;
 
-  Future<void> _loadCrowdednessSummary() async {
-    Campus preferredCampus = SettingsProvider.getInstance().campus;
+  Campus? _sourceCampus;
+  int _revision = 0;
+
+  MapEntry<String, TrafficInfo>? get quieterHall {
+    final measured = (_trafficInfo?.entries ?? const <MapEntry<String, TrafficInfo>>[])
+        .where((entry) => entry.value.max > 0 && entry.value.current > 0);
+    if (measured.isEmpty) return null;
+    return measured.reduce((a, b) =>
+        a.value.current / a.value.max <= b.value.current / b.value.max ? a : b);
+  }
+
+  Future<void> _loadCrowdednessSummary(Campus preferredCampus, int revision) async {
     try {
-      _trafficInfo = await DataCenterRepository.getInstance()
+      final info = await DataCenterRepository.getInstance()
           .getCrowdednessInfo(preferredCampus.index);
+      if (revision != _revision) return;
+      _trafficInfo = info;
       generateSummary(preferredCampus);
     } on UnsuitableTimeException catch (error, stackTrace) {
+      if (revision != _revision) return;
       status = ConnectionFatalError(error, stackTrace);
     } catch (error, stackTrace) {
+      if (revision != _revision) return;
       status = ConnectionFailed(error, stackTrace);
     }
     notifyUpdate();
@@ -160,12 +174,14 @@ class DiningHallCrowdednessFeature extends Feature {
     // Only load data once.
     // If user needs to refresh the data, [refreshSelf()] will be called on the whole page,
     // not just FeatureContainer. So the feature will be recreated then.
-    if (status is ConnectionNone) {
+    final campus = SettingsProvider.getInstance().campus;
+    if (_sourceCampus != campus || status is ConnectionNone) {
+      _sourceCampus = campus;
       status = const ConnectionConnecting();
       _trafficInfo = null;
       _mostCrowdedCanteen = "";
       _leastCrowdedCanteen = "";
-      _loadCrowdednessSummary();
+      loadRequest = _loadCrowdednessSummary(campus, ++_revision);
     }
   }
 
@@ -249,7 +265,7 @@ class DiningHallCrowdednessFeature extends Feature {
 
   @override
   void onTap() {
-    if (_trafficInfo != null) {
+    if (_trafficInfo != null || (PlatformX.isHarmonyOS && status is ConnectionFatalError)) {
       smartNavigatorPush(context!, "/card/crowdData");
     } else {
       refreshData();

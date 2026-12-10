@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -39,7 +40,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart'
     as inappwebview;
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
-import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:intl/intl.dart';
 import 'package:device_identity/device_identity.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -92,6 +92,14 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
         "Forum is user initialized: ${context.read<ForumProvider>().isUserInitialized}");
     _console.writeln(
         "Forum is user admin: ${ForumRepository.getInstance().isAdmin}");
+    if (PlatformX.isHarmonyOS) {
+      _console.writeln(
+          "Forum session stored: ${context.read<SettingsProvider>().forumToken != null}");
+      _console.writeln("Device identity source: HarmonyOS Asset Store");
+      _console.writeln(
+          "Forum push registered: ${ForumRepository.getInstance().lastUploadToken != null}");
+      return;
+    }
     _console.writeln(
         "Forum Push Token last uploaded on this device: ${ForumRepository.getInstance().lastUploadToken}");
     _console.writeln(
@@ -194,6 +202,11 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
     _console.writeln("User Agent used by Danta for Forum: ${Constant.version}");
     _console.writeln("Media Query: ${MediaQuery.of(context)}");
 
+    if (PlatformX.isHarmonyOS) {
+      final loaded = context.read<SettingsProvider>().preferences != null;
+      _console.writeln("Encrypted local preferences loaded: $loaded");
+      return;
+    }
     _console.writeln("Everything we stored in the local device:");
     var allKeys = await context.read<SettingsProvider>().preferences?.getKeys();
     if (allKeys != null) {
@@ -212,6 +225,16 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
 
   Future<void> exportLogArchive() async {
     String requestRepresentation(String key, NetOptions option) {
+      if (PlatformX.isHarmonyOS) {
+        final request = option.reqOptions;
+        final response = option.resOptions;
+        final url = Uri.tryParse(request?.url ?? '');
+        final method = request?.method ?? '';
+        final host = url?.host ?? '';
+        final status = response?.statusCode?.toString() ??
+            (option.errOptions != null ? 'error' : 'pending');
+        return '$method $host $status ${response?.duration ?? 0}ms';
+      }
       StringBuffer sb = StringBuffer();
       sb.writeln(
           "=============================== REQUEST $key ===============================");
@@ -262,7 +285,7 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
         S.of(context).export_log_confirmation);
     if (confirm != true || !mounted) return;
     final progDialog =
-        showProgressDialog(context: context, loadingText: S.of(context).export_log_exporting);
+        showDanxiProgressDialog(context: context, loadingText: S.of(context).export_log_exporting);
     final Archive archive = Archive();
     StringBuffer sb = StringBuffer();
     try {
@@ -415,6 +438,10 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
     }
   }
 
+  Widget _diagnosticAction({required Widget child, required VoidCallback onPressed}) =>
+      PlatformX.isHarmonyOS ? ListTile(title: child, trailing: const Icon(Icons.chevron_right_rounded, size: 18), onTap: onPressed)
+          : PlatformElevatedButton(onPressed: onPressed, child: child);
+
   @override
   Widget build(BuildContext context) => PlatformScaffold(
         iosContentBottomPadding: true,
@@ -448,27 +475,27 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
                     ),
                   ),
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   onPressed: exportLogArchive,
                   child: const Text("Export Log Archive"),
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   onPressed: changePassword,
                   child: const Text("Password Change [Only ADMIN]"),
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   onPressed: sendMessage,
                   child: const Text("Send Message [Only ADMIN]"),
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   onPressed: setUserAgent,
                   child: const Text("Set User Agent"),
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   onPressed: deleteAllPushToken,
                   child: const Text("Delete All Push Token"),
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   child: const Text("Copy Everything"),
                   onPressed: () async {
                     await Clipboard.setData(ClipboardData(text: _console.toString()));
@@ -477,34 +504,35 @@ class DiagnosticConsoleState extends State<DiagnosticConsole> {
                     }
                   },
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   child: const Text("Clear Cookies"),
                   onPressed: () async {
                     await BaseRepositoryWithDio.clearAllCookies();
                     await FudanSession.clearSession();
-                    await inappwebview.CookieManager.instance()
-                        .deleteAllCookies();
+                    if (!PlatformX.isHarmonyOS) {
+                      await inappwebview.CookieManager.instance().deleteAllCookies();
+                    }
                   },
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   child: const Text("Set _BASE_URL"),
                   onPressed: () async {
                     await changeHoleBaseUrl();
                   },
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   child: const Text("Set  _BASE_AUTH_URL"),
                   onPressed: () async {
                     await changeBaseAuthUrl();
                   },
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   child: const Text("Set _IMAGE_BASE_URL"),
                   onPressed: () async {
                     await changeImageBaseUrl();
                   },
                 ),
-                PlatformElevatedButton(
+                _diagnosticAction(
                   child: const Text("Set _DANKE_BASE_URL"),
                   onPressed: () async {
                     await changeDankeBaseUrl();

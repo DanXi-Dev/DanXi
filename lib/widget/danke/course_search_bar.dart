@@ -16,6 +16,8 @@
  */
 
 import 'package:dan_xi/generated/l10n.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
@@ -49,6 +51,7 @@ class CourseSearchBarState extends State<CourseSearchBar> {
 
   @override
   void dispose() {
+    _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -56,6 +59,7 @@ class CourseSearchBarState extends State<CourseSearchBar> {
   @override
   // increase the height of the search bar
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return _buildHarmonySearch(context);
     return Container(
       padding: const EdgeInsets.fromLTRB(0, 0, 10, 10),
       child: Row(
@@ -103,6 +107,25 @@ class CourseSearchBarState extends State<CourseSearchBar> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildHarmonySearch(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+      child: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _controller,
+        builder: (context, value, _) => HarmonySearchField(
+          hint: S.of(context).curriculum_search_hint,
+          controller: _controller, focusNode: _focusNode, onSubmitted: widget.onSearch,
+          onTap: _onFocusChange,
+          onTapOutside: () { _focusNode.unfocus(); _onFocusChange(); },
+          onClear: value.text.isEmpty ? null : () {
+            _controller.clear();
+            widget.onSearch('');
+          },
+        ),
       ),
     );
   }

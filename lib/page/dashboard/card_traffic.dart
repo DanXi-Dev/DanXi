@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
@@ -75,7 +76,7 @@ class CardCrowdDataState extends State<CardCrowdData> {
 
   @override
   Widget build(BuildContext context) {
-    return PlatformScaffold(
+    return PlatformReadingScaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       iosContentBottomPadding: false,
       iosContentPadding: false,
@@ -88,7 +89,9 @@ class CardCrowdDataState extends State<CardCrowdData> {
         child: ListView(
           controller: PrimaryScrollController.of(context),
           children: <Widget>[
-                Padding(
+                if (PlatformX.isHarmonyOS) HarmonyFilters<Campus>(values: Constant.CAMPUS_VALUES,
+                  label: (campus) => campus.displayTitle(context), selected: (campus) => campus == _selectItem,
+                  choose: _onSelectedItemChanged) else Padding(
                   padding: const EdgeInsets.all(8.0),
                   child: PlatformWidget(
                       material: (_, __) => DropdownButton<Campus>(
@@ -138,7 +141,19 @@ class CardCrowdDataState extends State<CardCrowdData> {
     return widgets;
   }
 
-  Card _buildZoneCard(String zoneName, Map<String, TrafficInfo> infoList) {
+  Widget _buildZoneCard(String zoneName, Map<String, TrafficInfo> infoList) {
+    if (PlatformX.isHarmonyOS) return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      HarmonySectionLabel(zoneName),
+      HarmonyGroup(children: [
+        for (final entry in infoList.entries)
+          Padding(padding: const EdgeInsets.all(16), child: Column(children: [
+            Row(children: [Expanded(child: Text(entry.key, style: Theme.of(context).textTheme.titleMedium)),
+              Text('${entry.value.current} / ${entry.value.max}')]), const SizedBox(height: 10),
+            LinearProgressIndicator(value: entry.value.max == 0 ? 0 : (entry.value.current / entry.value.max).clamp(0, 1).toDouble(),
+              borderRadius: BorderRadius.circular(4), minHeight: 5),
+          ])),
+      ]),
+    ]);
     List<Widget> infoIndicators = [];
     infoList.forEach((key, value) {
       infoIndicators.add(Padding(

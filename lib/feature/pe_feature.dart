@@ -27,8 +27,12 @@ import 'package:flutter/material.dart';
 
 class PEFeature extends Feature {
   List<ExerciseObject>? _exercises;
+  int? get totalSessions {
+    final counts = _exercises?.whereType<ExerciseItem>().map((e) => e.times).whereType<int>();
+    return counts == null || counts.isEmpty ? null : counts.reduce((a, b) => a + b);
+  }
 
-  void _loadExercises() async {
+  Future<void> _loadExercises() async {
     status = const ConnectionConnecting();
     try {
       _exercises = await FudanPERepository.getInstance().loadExerciseRecords();
@@ -46,7 +50,7 @@ class PEFeature extends Feature {
     // not just FeatureContainer. So the feature will be recreated then.
     if (status is ConnectionNone) {
       _exercises = null;
-      _loadExercises();
+      loadRequest = _loadExercises();
     }
   }
 

@@ -15,6 +15,8 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/page/home_page.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
@@ -82,7 +84,8 @@ class OpenSourceListState extends State<OpenSourceLicenseList> {
     List<Widget> widgets = [];
     if (_items != null) {
       for (var element in _items!) {
-        widgets.add(ListTile(
+        widgets.add(PlatformX.isHarmonyOS ? HarmonyReadingRow(title: element.name, subtitle: element.license.licenseName,
+          onTap: () => BrowserUtil.openUrl(element.url, context)) : ListTile(
           title: Text(element.name),
           subtitle: Text(element.license.licenseName),
           onTap: () => BrowserUtil.openUrl(element.url, context),

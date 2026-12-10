@@ -19,6 +19,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dan_xi/util/io/cache_manager_with_webvpn.dart';
 import 'package:dan_xi/widget/forum/render/base_render.dart';
 import 'package:flutter/material.dart';
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 class BBSImagePlaceholder extends StatelessWidget {
@@ -35,9 +37,7 @@ class BBSImagePlaceholder extends StatelessWidget {
         foregroundDecoration: const BoxDecoration(color: Colors.black12),
         width: size,
         height: size,
-        child: Center(
-          child: child,
-        ),
+        child: Center(child: child),
       ),
     );
   }
@@ -51,10 +51,34 @@ class AutoBBSImage extends StatelessWidget {
   final ImageTapCallback? onTapImage;
   final ImageLongPressCallback? onLongPressImage;
 
-  const AutoBBSImage({super.key, required this.src, this.maxWidth, this.onTapImage, this.onLongPressImage});
+  const AutoBBSImage({
+    super.key,
+    required this.src,
+    this.maxWidth,
+    this.onTapImage,
+    this.onLongPressImage,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final cache = DefaultCacheManagerWithWebvpn();
+    final image = PlatformX.isHarmonyOS
+        ? _harmonyImage(context, cache)
+        : CachedNetworkImage(
+            imageUrl: src,
+            width: maxWidth,
+            height: maxWidth,
+            cacheManager: cache,
+            fit: BoxFit.contain,
+            errorWidget: (context, _, _) => _errorPlaceholder(context),
+            progressIndicatorBuilder: (context, url, progress) =>
+                BBSImagePlaceholder(
+                  size: maxWidth,
+                  child: progress.progress == null
+                      ? null
+                      : LinearProgressIndicator(value: progress.progress),
+                ),
+          );
     return Center(
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -63,30 +87,7 @@ class AutoBBSImage extends StatelessWidget {
           child: Hero(
             transitionOnUserGestures: true,
             tag: key ?? this,
-            child: CachedNetworkImage(
-                imageUrl: src,
-                width: maxWidth,
-                height: maxWidth,
-                cacheManager: DefaultCacheManagerWithWebvpn(),
-                // Ensure shape is the same as the loading indicator
-                fit: BoxFit.contain,
-                errorWidget: (context, url, error) {
-                  return BBSImagePlaceholder(
-                    size: maxWidth,
-                    child: Icon(PlatformIcons(context).error,
-                        color: Theme.of(context).colorScheme.error),
-                  );
-                },
-                progressIndicatorBuilder: (context, url, progress) {
-                  return BBSImagePlaceholder(
-                    size: maxWidth,
-                    child: progress.progress == null
-                        ? null
-                        : LinearProgressIndicator(
-                            value: progress.progress,
-                          ),
-                  );
-                }),
+            child: image,
           ),
           onTap: () {
             if (onTapImage != null) onTapImage!(src, key ?? this);
@@ -98,4 +99,39 @@ class AutoBBSImage extends StatelessWidget {
       ),
     );
   }
+
+  Widget _harmonyImage(
+    BuildContext context,
+    DefaultCacheManagerWithWebvpn cache,
+  ) {
+    final size = (maxWidth! * MediaQuery.devicePixelRatioOf(context))
+        .ceil()
+        .clamp(1, 960);
+    return Image(
+      image: ResizeImage(
+        CachedNetworkImageProvider(src, cacheManager: cache),
+        width: size,
+        height: size,
+        policy: ResizeImagePolicy.fit,
+      ),
+      width: maxWidth,
+      height: maxWidth,
+      fit: BoxFit.contain,
+      errorBuilder: (context, _, _) => _errorPlaceholder(context),
+      frameBuilder: (_, child, frame, _) => frame != null
+          ? child
+          : BBSImagePlaceholder(
+              size: maxWidth,
+              child: const DanxiLoading(size: 22, useNative: false),
+            ),
+    );
+  }
+
+  Widget _errorPlaceholder(BuildContext context) => BBSImagePlaceholder(
+    size: maxWidth,
+    child: Icon(
+      PlatformIcons(context).error,
+      color: Theme.of(context).colorScheme.error,
+    ),
+  );
 }

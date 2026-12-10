@@ -37,8 +37,12 @@ class SessionCookieCoordinator {
   final Map<CookieStorageKey, int> _lastLoginChangeEpoch =
       <CookieStorageKey, int>{};
   int _epoch = 0;
+  int _clearedAtEpoch = 0;
 
-  SessionCookieCoordinator(this._cookieJar);
+  SessionCookieCoordinator(this._cookieJar, {bool isolateSessions = false})
+      : _isolateSessions = isolateSessions;
+
+  final bool _isolateSessions;
 
   /// Atomic helper for reading cookie epoch and load cookies together.
   ///
@@ -59,8 +63,9 @@ class SessionCookieCoordinator {
 
   /// Begins a new transaction for cookie changes.
   /// It copies the current [_cookieJar] and returns a [TransactionalCookieJar] that can be used to make changes in isolation.
-  Future<TransactionalCookieJar> beginTransaction() =>
-      _mutex.protect(() async => TransactionalCookieJar.from(_cookieJar));
+  Future<TransactionalCookieJar> beginTransaction() => _mutex.protect(
+    () async => TransactionalCookieJar.from(_cookieJar, startEpoch: _epoch),
+  );
 
   /// Commits the changes made in the [transaction] to the main [_cookieJar].
   ///
@@ -69,7 +74,9 @@ class SessionCookieCoordinator {
       _mutex.protect(() => _commitTransactionWhileLocked(transaction));
 
   Future<void> _commitTransactionWhileLocked(
-      TransactionalCookieJar transaction) async {
+    TransactionalCookieJar transaction,
+  ) async {
+    if (_isolateSessions && transaction.startEpoch < _clearedAtEpoch) return;
     final int nextEpoch = _epoch + 1;
     for (final key in transaction.touchedKeys) {
       await _cookieJar.replaceCookie(key, transaction.cookieForKey(key));
@@ -81,22 +88,24 @@ class SessionCookieCoordinator {
   /// Atomically replaces same-named cookies with [cookies] for the given [uri].
   ///
   /// It starts a temporary transaction and replays the changes in [cookies] to the main [_cookieJar].
-  Future<void> importCookies(List<Cookie> cookies, Uri uri) =>
-      _mutex.protect(() async {
-        if (cookies.isEmpty) return;
-        final transaction = TransactionalCookieJar.from(_cookieJar);
+  Future<void> importCookies(List<Cookie> cookies, Uri uri) => _mutex.protect(
+    () async {
+      if (cookies.isEmpty) return;
+      final transaction = TransactionalCookieJar.from(
+        _cookieJar,
+        startEpoch: _epoch,
+      );
 
-        // Remove previous cookies with the same names,
-        // so that the identically named cookies with different domain
-        // (e.g. `session_id` with *.fudan.edu.cn and id.fudan.edu.cn)
-        // do not conflict with each other and cause false request failures.
-        for (final name in cookies.map((cookie) => cookie.name).toSet()) {
-          transaction.deleteCookiesByName(name);
-        }
+      // Replace cookies that would be sent to this service. A separate service
+      // may use the same session cookie name.
+      for (final name in cookies.map((cookie) => cookie.name).toSet()) {
+        transaction.deleteCookiesByName(name, forUri: _isolateSessions ? uri : null);
+      }
 
-        await transaction.saveFromResponse(uri, cookies);
-        await _commitTransactionWhileLocked(transaction);
-      });
+      await transaction.saveFromResponse(uri, cookies);
+      await _commitTransactionWhileLocked(transaction);
+    },
+  );
 
   /// Saves the [cookies] from the response to the cookie jar, but only if they have not been changed since the request [options] was made.
   /// For example, if:
@@ -110,14 +119,12 @@ class SessionCookieCoordinator {
     List<Cookie> cookies,
   ) => _mutex.protect(() async {
     final int requestEpoch = options.extra[_REQUEST_EPOCH] as int? ?? _epoch;
+    if (_isolateSessions && requestEpoch < _clearedAtEpoch) return;
     for (final uri in uris) {
-      final acceptedCookies = cookies
-          .where((cookie) {
-            final key = _cookieJar.cookieStorageKey(uri, cookie);
-            // We only save cookies that have not been touched by a more recent login transaction.
-            return (_lastLoginChangeEpoch[key] ?? -1) <= requestEpoch;
-          })
-          .toList(growable: false);
+      final acceptedCookies = cookies.where((cookie) {
+        final key = _cookieJar.cookieStorageKey(uri, cookie);
+        return (_lastLoginChangeEpoch[key] ?? -1) <= requestEpoch;
+      }).toList(growable: false);
       if (acceptedCookies.isNotEmpty) {
         await _cookieJar.saveFromResponse(uri, acceptedCookies);
       }
@@ -125,6 +132,12 @@ class SessionCookieCoordinator {
   });
 
   Future<void> clear() => _mutex.protect(() async {
+    if (_isolateSessions) {
+      _clearedAtEpoch = ++_epoch;
+      _lastLoginChangeEpoch.clear();
+      await _cookieJar.deleteAll();
+      return;
+    }
     await _cookieJar.deleteAll();
     _lastLoginChangeEpoch.clear();
     _epoch = 0;
@@ -145,7 +158,10 @@ class TolerantCookieManager extends CookieManager {
   TolerantCookieManager(
     super.cookieJar, {
     SessionCookieCoordinator? sessionCookies,
-  }) : _sessionCookies = sessionCookies;
+    bool copyRedirectCookies = true,
+  }) : _sessionCookies = sessionCookies, _copyRedirectCookies = copyRedirectCookies;
+
+  final bool _copyRedirectCookies;
 
   @override
   Future<String> loadCookies(RequestOptions options) {
@@ -173,33 +189,24 @@ class TolerantCookieManager extends CookieManager {
     // Spec: https://www.rfc-editor.org/rfc/rfc7231#section-7.1.2.
     final originalUri = response.requestOptions.uri;
     final realUri = originalUri.resolveUri(response.realUri);
-    final uris = <Uri>[realUri];
-
-    // Handle `Set-Cookie` when `followRedirects` is false
-    // and the response returns a redirect status code.
-    final statusCode = response.statusCode ?? 0;
-    // 300 indicates the URL has multiple choices, so here we use list literal.
-    final locations = response.headers[HttpHeaders.locationHeader] ?? [];
-    // We don't want to explicitly consider recursive redirections
-    // cookie handling here, because when `followRedirects` is set to false,
-    // users will be available to handle cookies themselves.
-    final redirected = statusCode >= 300 && statusCode < 400;
-    if (redirected && locations.isNotEmpty) {
-      final originalUri = response.realUri;
-      // Resolves the location based on the current Uri.
-      uris.addAll(locations.map(originalUri.resolve));
+    final uris = [realUri];
+    final status = response.statusCode ?? 0;
+    if (_copyRedirectCookies && status >= 300 && status < 400) {
+      final locations = response.headers[HttpHeaders.locationHeader] ?? [];
+      uris.addAll(locations.map(response.realUri.resolve));
     }
-
     final coordinator = _sessionCookies;
     if (coordinator != null) {
       await coordinator._saveResponseCookies(
-          response.requestOptions, uris, cookies);
+        response.requestOptions,
+        uris,
+        cookies,
+      );
     } else {
       await cookieJar.saveFromResponse(realUri, cookies);
-      // Here: uris.skip(1) == locations.map(originalUri.resolve).
-      await Future.wait(
-        uris.skip(1).map((uri) => cookieJar.saveFromResponse(uri, cookies)),
-      );
+      if (uris.length > 1) {
+        await Future.wait(uris.skip(1).map((uri) => cookieJar.saveFromResponse(uri, cookies)));
+      }
     }
   }
 }
@@ -223,9 +230,9 @@ class TolerantCookie implements Cookie {
   SameSite? sameSite;
 
   TolerantCookie(String name, String value)
-      : _name = _validateName(name),
-        _value = _validateValue(value),
-        httpOnly = true;
+    : _name = _validateName(name),
+      _value = _validateValue(value),
+      httpOnly = true;
 
   @override
   String get name => _name;
@@ -254,9 +261,7 @@ class TolerantCookie implements Cookie {
     _value = newValue;
   }
 
-  TolerantCookie.fromSetCookieValue(String value)
-      : _name = "",
-        _value = "" {
+  TolerantCookie.fromSetCookieValue(String value) : _name = "", _value = "" {
     // Parse the 'set-cookie' header value.
     _parseSetCookieValue(value);
   }
@@ -466,8 +471,8 @@ class TolerantCookie implements Cookie {
             "none" => SameSite.none,
             "strict" => SameSite.strict,
             _ => throw HttpException(
-                'SameSite value should be one of Lax, Strict or None.',
-              ),
+              'SameSite value should be one of Lax, Strict or None.',
+            ),
           };
         }
         if (!done()) index++; // Skip the ; character
@@ -574,7 +579,9 @@ class TolerantCookie implements Cookie {
           (codeUnit >= 0x2D && codeUnit <= 0x3A) ||
           (codeUnit >= 0x3C && codeUnit <= 0x5B) ||
           (codeUnit >= 0x5D && codeUnit <= 0x7E))) {
-        debugPrint("Invalid code unit in cookie value: $codeUnit. Reset to empty string.");
+        debugPrint(
+          "Invalid code unit in cookie value: $codeUnit. Reset to empty string.",
+        );
         // If an invalid character is found, reset the value to an empty string.
         return "";
         // Be tolerant and do not throw an exception here!
@@ -596,7 +603,7 @@ class TolerantCookie implements Cookie {
       // path.
       // path-value = <any CHAR except CTLs or ";">
       // CTLs = %x00-1F / %x7F
-      if (codeUnit < 0x20 || codeUnit >= 0x7f || codeUnit == 0x3b /*;*/) {
+      if (codeUnit < 0x20 || codeUnit >= 0x7f || codeUnit == 0x3b /*;*/ ) {
         throw FormatException(
           "Invalid character in cookie path, code unit: '$codeUnit'",
         );

@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_menu.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/danke/course_group.dart';
 import 'package:dan_xi/model/danke/course_review.dart';
@@ -23,6 +24,7 @@ import 'package:dan_xi/page/danke/course_review_editor.dart';
 import 'package:dan_xi/page/forum/hole_detail.dart';
 import 'package:dan_xi/repository/danke/curriculum_board_repository.dart';
 import 'package:dan_xi/util/noticing.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/danke/course_widgets.dart';
 import 'package:dan_xi/widget/danke/review_vote_widget.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
@@ -46,9 +48,81 @@ class CourseReviewWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return _buildHarmonyReview(context);
     return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: _buildCard(context));
+  }
+
+  Widget _buildHarmonyReview(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final metadata = theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      color: translucent ? theme.cardColor.withValues(alpha: 0.8) : null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 9),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text('User ${review.reviewerId}', style: metadata)),
+                if (review.isMe == true)
+                  ModifyMenuWidget(
+                    originalReview: review,
+                    courseGroup: courseGroup,
+                    reviewOperationCallback: reviewOperationCallback ?? (_) {},
+                  ),
+              ],
+            ),
+            if (review.extra?.achievements case final badges? when badges.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 2,
+                  children: [for (final badge in badges) BadgeWidget(text: badge.name, onTap: () {})],
+                ),
+              ),
+            const SizedBox(height: 5),
+            Text(
+              review.title ?? '',
+              style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 5),
+            Wrap(
+              spacing: 12,
+              runSpacing: 3,
+              children: [
+                Text(review.courseInfo.teachers, style: metadata),
+                Text(review.courseInfo.time, style: metadata),
+              ],
+            ),
+            const SizedBox(height: 12),
+            smartRender(context, review.content ?? '', translucent),
+            const SizedBox(height: 12),
+            if (review.rank case final rank?)
+              ReviewFooter(
+                overallLevel: rank.overall! - 1,
+                styleLevel: rank.content! - 1,
+                workloadLevel: rank.workload! - 1,
+                assessmentLevel: rank.assessment! - 1,
+              ),
+            const SizedBox(height: 8),
+            Divider(height: 1, thickness: 0.5, color: colors.outlineVariant),
+            ReviewVoteWidget(
+              key: ValueKey(review.reviewId),
+              myVote: review.vote!,
+              reviewVote: review.remark!,
+              reviewId: review.reviewId!,
+              horizontal: true,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildCard(BuildContext context) {
@@ -299,15 +373,7 @@ class ModifyMenuWidgetState extends State<ModifyMenuWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<ActionItem>(
-      icon: Icon(
-        CupertinoIcons.ellipsis_circle,
-        color: Theme.of(context).textTheme.bodyLarge!.color,
-        size: 16,
-      ),
-      initialValue: selectedActionItem,
-      // Callback that sets the selected popup menu item.
-      onSelected: (ActionItem item) async {
+    Future<void> perform(ActionItem item) async {
         setState(() {
           selectedActionItem = item;
         });
@@ -338,7 +404,27 @@ class ModifyMenuWidgetState extends State<ModifyMenuWidget> {
             }
           }
         }
-      },
+
+    }
+    if (PlatformX.isHarmonyOS) {
+      return IconButton(tooltip: MaterialLocalizations.of(context).moreButtonTooltip, icon: const Icon(Icons.more_horiz),
+        onPressed: () async {
+          final choice = await showHarmonyMenu(context, [
+            HarmonyMenuItem(ActionItem.Modify, S.of(context).modify),
+            HarmonyMenuItem(ActionItem.Delete, S.of(context).delete),
+          ]);
+          if (choice != null && mounted) await perform(choice);
+        });
+    }
+    return PopupMenuButton<ActionItem>(
+      icon: Icon(
+        CupertinoIcons.ellipsis_circle,
+        color: Theme.of(context).textTheme.bodyLarge!.color,
+        size: 16,
+      ),
+      initialValue: selectedActionItem,
+      // Callback that sets the selected popup menu item.
+      onSelected: perform,
       itemBuilder: (BuildContext context) => <PopupMenuEntry<ActionItem>>[
         PopupMenuItem<ActionItem>(
           value: ActionItem.Modify,

@@ -1,0 +1,12 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "復旦大学の学内サービス" },
+    { "name": "EntryAbility_desc", "value": "復旦大学の学内サービス" },
+    { "name": "EntryAbility_label", "value": "Danta" },
+    { "name": "shortcut_fudan_qr", "value": "復旦コード" },
+    { "name": "widget_timetable_title", "value": "今日の授業" },
+    { "name": "widget_timetable_description", "value": "授業の時間と教室をホーム画面に表示" },
+    { "name": "widget_timetable_empty", "value": "今日は授業なし" },
+    { "name": "widget_timetable_sync", "value": "Dantaを開いて同期" }
+  ]
+}

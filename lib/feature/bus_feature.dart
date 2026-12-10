@@ -21,7 +21,7 @@ import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/repository/fdu/bus_repository.dart';
 import 'package:dan_xi/util/master_detail_view.dart';
-import 'package:dan_xi/util/vague_time.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/feature_item/feature_progress_indicator.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -42,16 +42,15 @@ class BusFeature extends Feature {
 
   @override
   void buildFeature([Map<String, dynamic>? arguments]) {
-    isHoliday = isTodayHoliday();
-    // Only load data once.
-    // If user needs to refresh the data, [refreshSelf()] will be called on the whole page,
-    // not just FeatureContainer. So the feature will be recreated then.
-    if (status is ConnectionNone) {
-      _loadBusList().catchError((error, stackTrace) {
-        status = ConnectionFailed(error, stackTrace);
-        notifyUpdate();
-      });
-    }
+    final weekend = isTodayHoliday();
+    if (isHoliday == weekend && status is! ConnectionNone) return;
+    if (isHoliday != weekend) _busList = null;
+    isHoliday = weekend;
+    loadRequest = _loadBusList(weekend).catchError((error, stackTrace) {
+      if (isHoliday != weekend) return;
+      status = ConnectionFailed(error, stackTrace);
+      notifyUpdate();
+    });
   }
 
   bool isTodayHoliday() {
@@ -59,10 +58,11 @@ class BusFeature extends Feature {
     return (today == DateTime.sunday) || (today == DateTime.saturday);
   }
 
-  Future<void> _loadBusList() async {
+  Future<void> _loadBusList(bool weekend) async {
     status = const ConnectionConnecting();
-    _busList = await FudanBusRepository.getInstance()
-        .loadBusList(holiday: isHoliday!);
+    final result = await FudanBusRepository.getInstance().loadBusList(holiday: weekend);
+    if (isHoliday != weekend) return;
+    _busList = result;
     status = const ConnectionDone();
     notifyUpdate();
   }
@@ -124,33 +124,40 @@ class BusFeature extends Feature {
     );
   }
 
-  BusScheduleItem? nextBusForCampus(Campus campus) {
-    // Split dual-direction bus with different start times into two single-direction buses to avoid confusion.
-    final List<BusScheduleItem> filteredBusList = _busList!
-        .where((element) => (element.start == campus || element.end == campus))
-        .expand(((element) => (element.direction == BusDirection.DUAL &&
-                !element.startTime!
-                    .toExactTime()
-                    .isAtSameMomentAs(element.endTime!.toExactTime()))
-            ? [
-                element.copyWith(direction: BusDirection.FORWARD),
-                BusScheduleItem.reversed(element)
-                    .copyWith(direction: BusDirection.FORWARD)
-              ]
-            : [element]))
-        .toList();
-    // Get the next bus time
-    filteredBusList.sort();
-    for (var element in filteredBusList) {
-      VagueTime? startTime = element.realStartTime;
-      if (startTime != null &&
-          startTime.toExactTime().isAfter(DateTime.now())) {
-        return element;
+  /// Normalize each published departure to its actual origin and departure time.
+  /// A missing time on one side of a two-way row is not a departure from that side.
+  static List<BusScheduleItem> departuresFrom(
+    Iterable<BusScheduleItem> rows,
+    Campus campus, {
+    Campus? destination,
+  }) {
+    final departures = <BusScheduleItem>[];
+    for (final row in rows) {
+      final reverse = row.end == campus;
+      if (row.start != campus && !reverse) continue;
+      final item = reverse ? BusScheduleItem.reversed(row) : row;
+      if (item.direction != BusDirection.FORWARD && item.direction != BusDirection.DUAL) continue;
+      final time = item.startTime;
+      if (time == null ||
+          item.end == Campus.NONE ||
+          (destination != null && item.end != destination)) {
+        continue;
       }
+      departures.add(BusScheduleItem(item.id, campus, item.end, time, null, BusDirection.FORWARD, item.holidayRun));
     }
-    if (filteredBusList.isEmpty) return null;
-    return filteredBusList.first;
+    int minutes(BusScheduleItem row) => row.startTime!.hour! * 60 + row.startTime!.minute!;
+    departures.sort((a, b) => minutes(a).compareTo(minutes(b)));
+    return departures;
   }
+
+  List<BusScheduleItem> departures(Campus campus, {Campus? destination}) =>
+      departuresFrom(_busList ?? const [], campus, destination: destination);
+
+  static bool isUpcoming(BusScheduleItem trip, DateTime now) =>
+      trip.startTime!.hour! * 60 + trip.startTime!.minute! >= now.hour * 60 + now.minute;
+
+  BusScheduleItem? nextBusForCampus(Campus campus) =>
+      departures(campus).where((trip) => isUpcoming(trip, DateTime.now())).firstOrNull;
 
   void refreshData() {
     status = const ConnectionNone();
@@ -160,8 +167,21 @@ class BusFeature extends Feature {
   @override
   void onTap() {
     if (_busList != null) {
-      smartNavigatorPush(context!, "/bus/detail",
-          arguments: {"busList": _busList, "dataIsHoliday": isHoliday});
+      final settings = SettingsProvider.getInstance();
+      final route = PlatformX.isHarmonyOS
+          ? settings.shuttleRoute
+          : (origin: settings.campus, destination: null);
+      final destination = route.destination ??
+          nextBusForCampus(route.origin)?.end ??
+          departures(route.origin).firstOrNull?.end ??
+          Constant.CAMPUS_VALUES.firstWhere((c) => c != route.origin);
+      smartNavigatorPush(context!, "/bus/detail", arguments: {
+        "busList": _busList, "dataIsHoliday": isHoliday,
+        if (PlatformX.isHarmonyOS) ...{
+          "origin": route.origin,
+          "destination": destination,
+        },
+      });
     } else {
       refreshData();
     }

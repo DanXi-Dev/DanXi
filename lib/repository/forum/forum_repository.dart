@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,6 +35,7 @@ import 'package:dan_xi/model/forum/report.dart';
 import 'package:dan_xi/model/forum/tag.dart';
 import 'package:dan_xi/model/forum/user.dart';
 import 'package:dan_xi/page/subpage_forum.dart';
+import 'package:dan_xi/platform/harmony/harmony_platform.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/repository/base_repository.dart';
@@ -45,6 +47,16 @@ import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/webvpn_proxy.dart';
 import 'package:dan_xi/widget/libraries/paged_listview.dart';
 import 'package:dio/dio.dart';
+import 'package:mutex/mutex.dart';
+
+enum ForumCollection { favorites, subscriptions }
+
+class ForumCollectionChange {
+  const ForumCollectionChange(this.collection, this.hole, this.added);
+  final ForumCollection collection;
+  final OTHole hole;
+  final bool added;
+}
 
 /// The repository for forum API.
 ///
@@ -77,6 +89,17 @@ class ForumRepository extends BaseRepositoryWithDio {
 
   /// Store the last upload push token, used for debug purpose only.
   String? lastUploadToken;
+  final _harmonyPushLock = Mutex();
+  ({int userId, String token})? _harmonyPushRegistration;
+
+  final _subscriptionWrites = Mutex();
+  Future<void>? _inboxPoll;
+  int _sessionRevision = 0;
+  (String, int?)? _freshDivisionOwner;
+  (String, int?)? _pendingDivisionOwner;
+  Future<List<OTDivision>?>? _divisionRequest;
+  (String, int?, JWToken)? _storedDivisionOwner;
+  List<OTDivision> _storedDivisions = const [];
 
   /// Short aliases.
   ForumProvider get provider => ForumProvider.getInstance();
@@ -85,26 +108,44 @@ class ForumRepository extends BaseRepositoryWithDio {
   ///
   /// It also unregisters the push notification token.
   Future<void> logout() async {
+    final settings = SettingsProvider.getInstance();
+    if (PlatformX.isHarmonyOS) {
+      await _harmonyPushLock.protect(() async {
+        if (HarmonyPlatform.pushEnabled && settings.forumToken != null) {
+          await _unregisterHarmonyPush().catchError((Object _) {});
+        }
+        await settings.deleteAllForumData();
+        clearCache();
+      });
+      return;
+    }
     if (!provider.isUserInitialized) {
-      if (SettingsProvider.getInstance().forumToken == null) {
-        return;
-      } else {
-        provider.token = SettingsProvider.getInstance().forumToken;
-      }
+      final token = settings.forumToken;
+      if (token == null) return;
+      provider.token = token;
     }
     await deletePushNotificationToken(await PlatformX.getUniqueDeviceId());
     clearCache();
-    SettingsProvider.getInstance().deleteAllForumData();
+    unawaited(settings.deleteAllForumData());
   }
 
   /// Clear all cached data and in-memory states (i.e. token and user info that have been loaded).
   ///
   /// Next time, you have to call [initializeToken] or [initializeRepo] again.
   void clearCache() {
+    _sessionRevision++;
+    _inboxPoll = null;
+    _divisionRequest = null;
+    _pendingDivisionOwner = null;
+    _freshDivisionOwner = null;
+    _storedDivisionOwner = null;
+    _storedDivisions = const [];
     provider.token = null;
     provider.userInfo = null;
     provider.divisionCache = [];
     _pushNotificationRegData = null;
+    _harmonyPushRegistration = null;
+    if (PlatformX.isHarmonyOS) lastUploadToken = null;
     _floorCache.clear();
     _tagCache.clear();
   }
@@ -177,12 +218,21 @@ class ForumRepository extends BaseRepositoryWithDio {
   /// We cache them all, so that one loading, everything done.
   Future<void> initializeRepo() async {
     await initializeUser();
+    if (PlatformX.isHarmonyOS) unawaited(refreshUnread());
+    if (HarmonyPlatform.pushEnabled) {
+      unawaited(syncHarmonyPush(requestPermission: true)
+          .catchError((Object _) {}));
+    }
 
     try {
       FDUHolePlatformBridge.registerRemoteNotification();
     } catch (_) {}
 
-    if (provider.divisionCache.isEmpty) await loadDivisions(useCache: false);
+    if (PlatformX.isHarmonyOS) {
+      unawaited(prepareHarmonyDivisions());
+    } else if (provider.divisionCache.isEmpty) {
+      await loadDivisions(useCache: false);
+    }
     if (_pushNotificationRegData != null) {
       // No need for [await] here, we can do this in the background
       updatePushNotificationToken(
@@ -256,8 +306,9 @@ class ForumRepository extends BaseRepositoryWithDio {
     });
     final Response<Map<String, dynamic>> response =
         await WebvpnProxy.requestWithProxy(dio, options);
-    return SettingsProvider.getInstance().forumToken =
-        JWToken.fromJsonWithVerification(response.data!);
+    final token = JWToken.fromJsonWithVerification(response.data!);
+    if (PlatformX.isHarmonyOS) clearCache();
+    return SettingsProvider.getInstance().forumToken = token;
   }
 
   Future<JWToken?> loginWithUsernamePassword(
@@ -269,8 +320,9 @@ class ForumRepository extends BaseRepositoryWithDio {
     });
     final Response<Map<String, dynamic>> response =
         await WebvpnProxy.requestWithProxy(dio, options);
-    return SettingsProvider.getInstance().forumToken =
-        JWToken.fromJsonWithVerification(response.data!);
+    final token = JWToken.fromJsonWithVerification(response.data!);
+    if (PlatformX.isHarmonyOS) clearCache();
+    return SettingsProvider.getInstance().forumToken = token;
   }
 
   Map<String, String> get _tokenHeader {
@@ -280,19 +332,73 @@ class ForumRepository extends BaseRepositoryWithDio {
     return {"Authorization": "Bearer ${provider.token!.access!}"};
   }
 
-  Future<List<OTDivision>?> loadDivisions({bool useCache = true}) async {
-    if (provider.divisionCache.isNotEmpty && useCache) {
-      return provider.divisionCache;
+  List<OTDivision> get divisionsForTabs {
+    final live = provider.divisionCache;
+    if (!PlatformX.isHarmonyOS) return live;
+    final user = provider.userInfo?.user_id;
+    if (_freshDivisionOwner == (_BASE_URL, user)) return live;
+    final settings = SettingsProvider.getInstance();
+    final token = provider.token ?? settings.forumToken;
+    if (token == null || !token.isValid) return const [];
+    final owner = (_BASE_URL, user, token);
+    if (_storedDivisionOwner != owner) {
+      _storedDivisions = settings.storedForumDivisions(_BASE_URL, token, user);
+      _storedDivisionOwner = owner;
     }
+    return _storedDivisions.isEmpty ? live : _storedDivisions;
+  }
+
+  /// Revalidate once per signed-in session without holding up the feed.
+  Future<void> prepareHarmonyDivisions() async {
+    final user = provider.userInfo?.user_id;
+    if (user == null || _freshDivisionOwner == (_BASE_URL, user)) return;
+    try {
+      await loadDivisions(useCache: false);
+    } catch (_) {
+      // Keep the stored directory visible and retry on the next feed load.
+    }
+  }
+
+  Future<List<OTDivision>?> loadDivisions({bool useCache = true}) {
+    if (useCache && provider.divisionCache.isNotEmpty) {
+      return Future.value(provider.divisionCache);
+    }
+    final owner = (_BASE_URL, provider.userInfo?.user_id);
+    if (!PlatformX.isHarmonyOS) return _fetchDivisions(owner, _sessionRevision);
+    final pending = _divisionRequest;
+    if (pending != null && owner == _pendingDivisionOwner) return pending;
+    final revision = _sessionRevision;
+    _pendingDivisionOwner = owner;
+    return _divisionRequest = _fetchDivisions(owner, revision).whenComplete(() {
+      if (_sessionRevision == revision && _pendingDivisionOwner == owner) {
+        _divisionRequest = null;
+        _pendingDivisionOwner = null;
+      }
+    });
+  }
+
+  Future<List<OTDivision>?> _fetchDivisions((String, int?) owner, int revision) async {
     final options = RequestOptions(
-        path: "$_BASE_URL/divisions", method: "GET", headers: _tokenHeader);
+        path: "${owner.$1}/divisions", method: "GET", headers: _tokenHeader);
     final Response<List<dynamic>> response =
         await WebvpnProxy.requestWithProxy(dio, options);
-    final result = response.data?.map((e) => OTDivision.fromJson(e)).toList();
-    if (result != null) {
-      provider.divisionCache = result;
+    final data = response.data;
+    if (!PlatformX.isHarmonyOS) {
+      if (data != null) provider.divisionCache = data.map((item) => OTDivision.fromJson(item)).toList();
+      return provider.divisionCache.isNotEmpty ? provider.divisionCache : null;
     }
-    return provider.divisionCache.isNotEmpty ? provider.divisionCache : null;
+    if (data == null || revision != _sessionRevision ||
+        owner.$2 != provider.userInfo?.user_id) return null;
+    final result = [for (final entry in data) OTDivision.fromJson(entry)];
+    _freshDivisionOwner = owner;
+    _storedDivisionOwner = null;
+    provider.divisionCache = result;
+    final token = provider.token;
+    final user = owner.$2;
+    if (PlatformX.isHarmonyOS && user != null && token != null) {
+      await SettingsProvider.getInstance().saveForumDivisions(owner.$1, token, user, result);
+    }
+    return result;
   }
 
   List<OTHole> getPinned(DivisionIdentifier division) {
@@ -316,6 +422,8 @@ class ForumRepository extends BaseRepositoryWithDio {
   Future<OTDivision?> loadSpecificDivision(DivisionId division,
       {bool useCache = true}) async {
     int divisionId = division.id;
+    final revision = _sessionRevision;
+    final account = provider.userInfo?.user_id;
     if (useCache) {
       try {
         final OTDivision cached = provider.divisionCache
@@ -330,9 +438,22 @@ class ForumRepository extends BaseRepositoryWithDio {
     final Response<Map<String, dynamic>> response =
         await WebvpnProxy.requestWithProxy(dio, options);
     final newDivision = OTDivision.fromJson(response.data!);
-    var newList = provider.divisionCache.toList();
-    newList.removeWhere((element) => element.division_id == divisionId);
-    newList.add(newDivision);
+    if (!PlatformX.isHarmonyOS) {
+      provider.divisionCache = provider.divisionCache.toList()
+        ..removeWhere((item) => item.division_id == divisionId)
+        ..add(newDivision);
+      return newDivision;
+    }
+    if (revision != _sessionRevision || account != provider.userInfo?.user_id) {
+      return null;
+    }
+    final newList = provider.divisionCache.toList();
+    final index = newList.indexWhere((element) => element.division_id == divisionId);
+    if (index >= 0) {
+      newList[index] = newDivision;
+    } else {
+      newList.add(newDivision);
+    }
     provider.divisionCache = newList;
     return newDivision;
   }
@@ -558,6 +679,8 @@ class ForumRepository extends BaseRepositoryWithDio {
   Future<int?> newHole(int divisionId, String? content,
       {List<OTTag>? tags}) async {
     if (content == null) return -1;
+    final revision = _sessionRevision;
+    final author = provider.userInfo?.user_id;
     if (tags == null || tags.isEmpty) tags = [const OTTag(0, 0, KEY_NO_TAG)];
     // Suppose user is logged in. He should be.
     final options = RequestOptions(
@@ -570,7 +693,66 @@ class ForumRepository extends BaseRepositoryWithDio {
         headers: _tokenHeader);
     final Response<dynamic> response =
         await WebvpnProxy.requestWithProxy(dio, options);
+    final body = response.data;
+    if (PlatformX.isHarmonyOS && author != null && revision == _sessionRevision &&
+        body is Map && provider.userInfo?.user_id == author) {
+      final legacyId = body['hole_id'];
+      final id = legacyId is int && legacyId > 0 ? legacyId : body['id'];
+      if (id is int && id > 0) {
+        final settings = SettingsProvider.getInstance();
+        await _subscriptionWrites.protect(() async {
+          if (revision != _sessionRevision || author != provider.userInfo?.user_id) return;
+          final pending = settings.pendingSubscriptions(_BASE_URL, author)..add(id);
+          try {
+            await settings.savePendingSubscriptions(_BASE_URL, author, pending);
+          } catch (_) {
+            // The post is already published. Try its subscription even if storage is unavailable.
+            await _writeSubscription(SetStatusMode.ADD, id).catchError((Object _) {});
+          }
+        });
+        // A subscription failure leaves the published post intact and queued for retry.
+        await _finishPendingSubscriptions().catchError((Object _) {});
+      }
+    }
     return response.statusCode;
+  }
+
+  Future<void> _finishPendingSubscriptions() => _subscriptionWrites.protect(() async {
+    final author = provider.userInfo?.user_id;
+    if (author == null) return;
+    final revision = _sessionRevision;
+    final settings = SettingsProvider.getInstance();
+    final pending = settings.pendingSubscriptions(_BASE_URL, author);
+    for (final id in pending.toList()) {
+      if (revision != _sessionRevision || provider.userInfo?.user_id != author) return;
+      await _writeSubscription(SetStatusMode.ADD, id);
+      if (revision != _sessionRevision || provider.userInfo?.user_id != author) return;
+      pending.remove(id);
+      await settings.savePendingSubscriptions(_BASE_URL, author, pending);
+    }
+  });
+
+  /// A foreground refresh also works before the forum tab has been opened.
+  Future<void> pollHarmonyInbox() {
+    final pending = _inboxPoll;
+    if (pending != null) return pending;
+    final revision = _sessionRevision;
+    return _inboxPoll = _pollInbox(revision).whenComplete(() {
+      if (revision == _sessionRevision) _inboxPoll = null;
+    });
+  }
+
+  Future<void> _pollInbox(int revision) async {
+    try {
+      if (!provider.isUserInitialized) {
+        if (SettingsProvider.getInstance().forumToken == null) return;
+        await initializeUser();
+      }
+      if (revision != _sessionRevision || !provider.isUserInitialized) return;
+      await Future.wait([refreshUnread(), _finishPendingSubscriptions()]);
+    } catch (_) {
+      // Keep the last successful inbox snapshot until the next foreground check.
+    }
   }
 
   Future<String?> uploadImage(File file) async {
@@ -640,10 +822,12 @@ class ForumRepository extends BaseRepositoryWithDio {
   /// i.e. [provider.userInfo].
   Future<OTUser?> getUserProfile({bool forceUpdate = false}) async {
     if (provider.userInfo == null || forceUpdate) {
+      final revision = _sessionRevision;
       final options = RequestOptions(
           path: "$_BASE_URL/users/me", method: "GET", headers: _tokenHeader);
       final Response<Map<String, dynamic>> response =
           await WebvpnProxy.requestWithProxy(dio, options);
+      if (PlatformX.isHarmonyOS && revision != _sessionRevision) return provider.userInfo;
       provider.userInfo = OTUser.fromJson(response.data!);
       provider.userInfo?.favorites = null;
       provider.userInfo?.subscriptions = null;
@@ -688,26 +872,47 @@ class ForumRepository extends BaseRepositoryWithDio {
     return response.data?.map((e) => OTMessage.fromJson(e)).toList();
   }
 
-  Future<void> modifyMessage(OTMessage message) async {
+  Future<void> refreshUnread({bool afterRead = false}) =>
+      provider.refreshUnread(
+        () => loadMessages(unreadOnly: true),
+        afterRead: afterRead,
+      );
+
+  Future<void> markMessageRead(OTMessage message) async {
+    if (message.has_read == true || message.message_id == null) return;
+    final account = provider.userInfo?.user_id;
+    await _sendMessageRead(message, true);
+    if (account != provider.userInfo?.user_id) return;
+    message.has_read = true;
+    if (PlatformX.isHarmonyOS) {
+      provider.messageRead(message.message_id!);
+      unawaited(refreshUnread(afterRead: true));
+    }
+  }
+
+  Future<void> modifyMessage(OTMessage message) =>
+      _sendMessageRead(message, message.has_read);
+
+  Future<void> _sendMessageRead(OTMessage message, bool? hasRead) async {
     final options = RequestOptions(
-        path: "$_BASE_URL/messages/${message.message_id}",
-        method: "DELETE",
-        data: {
-          "has_read": message.has_read,
-        },
-        headers: _tokenHeader);
+      path: "$_BASE_URL/messages/${message.message_id}",
+      method: "DELETE",
+      data: {"has_read": hasRead},
+      headers: _tokenHeader,
+    );
     await WebvpnProxy.requestWithProxy(dio, options);
   }
 
   Future<void> clearMessages() async {
+    final account = provider.userInfo?.user_id;
     final options = RequestOptions(
-        path: "$_BASE_URL/messages/_webvpn",
-        method: "PATCH",
-        data: {
-          "clear_all": true,
-        },
-        headers: _tokenHeader);
+      path: "$_BASE_URL/messages/_webvpn",
+      method: "PATCH",
+      data: {"clear_all": true},
+      headers: _tokenHeader,
+    );
     await WebvpnProxy.requestWithProxy(dio, options);
+    if (PlatformX.isHarmonyOS && account == provider.userInfo?.user_id) provider.inboxCleared();
   }
 
   Future<bool?> isUserAdmin() async {
@@ -794,7 +999,8 @@ class ForumRepository extends BaseRepositoryWithDio {
     return response.data?.map((e) => OTHole.fromJson(e)).toList();
   }
 
-  Future<void> setFavorite(SetStatusMode mode, int? holeId) async {
+  Future<void> setFavorite(SetStatusMode mode, int? holeId, {OTHole? post}) async {
+    final account = provider.userInfo?.user_id;
     Response<dynamic> response;
     RequestOptions options;
     switch (mode) {
@@ -816,32 +1022,69 @@ class ForumRepository extends BaseRepositoryWithDio {
         break;
     }
     final Map<String, dynamic> result = response.data;
+    if (PlatformX.isHarmonyOS && provider.userInfo?.user_id != account) return;
     (await getUserProfile())?.favorites = result["data"]?.cast<int>();
+    if (PlatformX.isHarmonyOS && post != null && provider.userInfo?.user_id == account) {
+      Constant.eventBus.fire(
+        ForumCollectionChange(
+          ForumCollection.favorites,
+          post,
+          mode == SetStatusMode.ADD,
+        ),
+      );
+    }
   }
 
-  Future<void> setSubscription(SetStatusMode mode, int? holeId) async {
+  Future<void> setSubscription(SetStatusMode mode, int? holeId, {OTHole? post}) {
+    if (!PlatformX.isHarmonyOS) return _writeSubscription(mode, holeId, post: post);
+    final author = provider.userInfo?.user_id;
+    final revision = _sessionRevision;
+    return _subscriptionWrites.protect(() async {
+      if (revision != _sessionRevision || author != provider.userInfo?.user_id) return;
+      await _writeSubscription(mode, holeId, post: post);
+      if (revision != _sessionRevision || author == null || author != provider.userInfo?.user_id) return;
+      final settings = SettingsProvider.getInstance();
+      final pending = settings.pendingSubscriptions(_BASE_URL, author);
+      if (pending.remove(holeId)) await settings.savePendingSubscriptions(_BASE_URL, author, pending);
+    });
+  }
+
+  Future<void> _writeSubscription(SetStatusMode mode, int? holeId, {OTHole? post}) async {
+    final account = provider.userInfo?.user_id;
     Response<dynamic> response;
     RequestOptions options;
     switch (mode) {
       case SetStatusMode.ADD:
         options = RequestOptions(
-            path: "$_BASE_URL/users/subscriptions",
-            method: "POST",
-            data: {'hole_id': holeId},
-            headers: _tokenHeader);
+          path: "$_BASE_URL/users/subscriptions",
+          method: "POST",
+          data: {'hole_id': holeId},
+          headers: _tokenHeader,
+        );
         response = await WebvpnProxy.requestWithProxy(dio, options);
         break;
       case SetStatusMode.DELETE:
         options = RequestOptions(
-            path: "$_BASE_URL/users/subscriptions",
-            method: "DELETE",
-            data: {'hole_id': holeId},
-            headers: _tokenHeader);
+          path: "$_BASE_URL/users/subscriptions",
+          method: "DELETE",
+          data: {'hole_id': holeId},
+          headers: _tokenHeader,
+        );
         response = await WebvpnProxy.requestWithProxy(dio, options);
         break;
     }
     final Map<String, dynamic> result = response.data;
+    if (PlatformX.isHarmonyOS && provider.userInfo?.user_id != account) return;
     (await getUserProfile())?.subscriptions = result["data"]?.cast<int>();
+    if (PlatformX.isHarmonyOS && post != null && provider.userInfo?.user_id == account) {
+      Constant.eventBus.fire(
+        ForumCollectionChange(
+          ForumCollection.subscriptions,
+          post,
+          mode == SetStatusMode.ADD,
+        ),
+      );
+    }
   }
 
   /// Modify a floor
@@ -1108,9 +1351,13 @@ class ForumRepository extends BaseRepositoryWithDio {
 
   /// Upload or update Push Notification token to server
   Future<void> updatePushNotificationToken(
-      String token, String id, PushNotificationServiceType service) async {
+    String token,
+    String id,
+    PushNotificationServiceType service, {
+    CancelToken? cancelToken,
+  }) async {
     if (provider.isUserInitialized) {
-      lastUploadToken = token;
+      if (!PlatformX.isHarmonyOS) lastUploadToken = token;
       final options = RequestOptions(
           path: "$_BASE_URL/users/push-tokens/_webvpn",
           method: "PATCH",
@@ -1119,19 +1366,66 @@ class ForumRepository extends BaseRepositoryWithDio {
             "device_id": id,
             "token": token,
           },
-          headers: _tokenHeader);
+          headers: _tokenHeader,
+          cancelToken: cancelToken);
       await WebvpnProxy.requestWithProxy(dio, options);
+      if (PlatformX.isHarmonyOS) lastUploadToken = token;
     } else {
       _pushNotificationRegData = PushNotificationRegData(id, token, service);
     }
   }
 
-  Future<void> deletePushNotificationToken(String deviceId) async {
+  Future<void> syncHarmonyPush({bool requestPermission = false}) async {
+    if (!HarmonyPlatform.pushEnabled) return;
+    await _harmonyPushLock.protect(() async {
+      final userId = provider.userInfo?.user_id;
+      if (userId == null || !provider.isUserInitialized) return;
+      final token = await HarmonyPlatform.readPushToken(
+        requestPermission: requestPermission,
+      );
+      if (token == null || token.isEmpty) return;
+      final registration = (userId: userId, token: token);
+      if (_harmonyPushRegistration == registration) return;
+      final deviceId = await PlatformX.getUniqueDeviceId();
+      if (provider.userInfo?.user_id != userId || !provider.isUserInitialized) {
+        return;
+      }
+      final cancel = CancelToken();
+      await updatePushNotificationToken(
+        token,
+        deviceId,
+        PushNotificationServiceType.HUAWEI,
+        cancelToken: cancel,
+      ).timeout(const Duration(seconds: 8), onTimeout: () {
+        cancel.cancel();
+        throw TimeoutException('Push token registration timed out');
+      });
+      if (provider.userInfo?.user_id == userId) {
+        _harmonyPushRegistration = registration;
+      }
+    });
+  }
+
+  Future<void> _unregisterHarmonyPush() async {
+    await HarmonyPlatform.deletePushToken().catchError((Object _) {});
+    provider.token ??= SettingsProvider.getInstance().forumToken;
+    final cancel = CancelToken();
+    await deletePushNotificationToken(
+      await PlatformX.getUniqueDeviceId(),
+      cancelToken: cancel,
+    ).timeout(const Duration(seconds: 8), onTimeout: () => cancel.cancel());
+  }
+
+  Future<void> deletePushNotificationToken(
+    String deviceId, {
+    CancelToken? cancelToken,
+  }) async {
     final options = RequestOptions(
         path: "$_BASE_URL/users/push-tokens",
         method: "DELETE",
         data: {"device_id": deviceId},
-        headers: _tokenHeader);
+        headers: _tokenHeader,
+        cancelToken: cancelToken);
     await WebvpnProxy.requestWithProxy(dio, options);
   }
 
@@ -1189,7 +1483,7 @@ class ForumRepository extends BaseRepositoryWithDio {
   bool get isWebvpnApplicable => true;
 }
 
-enum PushNotificationServiceType { APNS, MIPUSH }
+enum PushNotificationServiceType { APNS, MIPUSH, HUAWEI }
 
 extension StringRepresentation on PushNotificationServiceType? {
   String? toStringRepresentation() {
@@ -1198,6 +1492,8 @@ extension StringRepresentation on PushNotificationServiceType? {
         return 'apns';
       case PushNotificationServiceType.MIPUSH:
         return 'mipush';
+      case PushNotificationServiceType.HUAWEI:
+        return HarmonyPlatform.pushService;
       case null:
         return null;
     }

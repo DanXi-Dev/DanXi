@@ -15,6 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:flutter/material.dart';
@@ -31,10 +32,11 @@ abstract class ChipWidget extends StatelessWidget {
 // Clip for the leading tags in the forum, ignores `onTap`
 class LeadingChip extends ChipWidget {
   const LeadingChip(
-      {super.key, super.label = "LZ", super.onTap, required super.color});
+      {super.key, super.label = "DZ", super.onTap, required super.color});
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return HarmonyLabel(label ?? '', tint: color, onTap: onTap, emphasized: true);
     final container = Container(
       //height: 18,
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
@@ -71,6 +73,7 @@ class RectangularChip extends ChipWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (PlatformX.isHarmonyOS) return HarmonyLabel(label ?? '', tint: color, onTap: onTap, emphasized: highlighted);
     final effectiveColor = color ?? Theme.of(context).colorScheme.primary;
     final lightness = HSLColor.fromColor(effectiveColor).lightness;
     BoxDecoration backgroundDecor;

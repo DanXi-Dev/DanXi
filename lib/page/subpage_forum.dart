@@ -15,7 +15,9 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:dan_xi/platform/harmony/harmony_loading.dart';
 import 'dart:async';
+import 'package:dan_xi/platform/harmony/harmony_symbols.dart';
 
 import 'package:beautiful_soup_dart/beautiful_soup.dart';
 import 'package:dan_xi/common/constant.dart';
@@ -27,6 +29,10 @@ import 'package:dan_xi/page/forum/hole_editor.dart';
 import 'package:dan_xi/page/forum/quiz.dart';
 import 'package:dan_xi/page/home_page.dart';
 import 'package:dan_xi/page/platform_subpage.dart';
+import 'package:dan_xi/platform/harmony/harmony_design.dart';
+import 'package:dan_xi/platform/harmony/harmony_controls.dart';
+import 'package:dan_xi/platform/harmony/harmony_chrome.dart';
+import 'package:dan_xi/platform/harmony/harmony_scroll.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
@@ -49,6 +55,7 @@ import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart' show ScrollSpringSimulation, Simulation;
 import 'package:flutter/services.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:intl/intl.dart';
@@ -142,15 +149,36 @@ class OTTitle extends StatelessWidget {
     // But since other division names are not localized (yet), we leave them hardcoded for now. 
     OTDivision homepageDivision = OTDivision(null, "全站", "展示所有板块", null);
 
-    List<OTDivision> divisions =
-        [homepageDivision, ...context.select<ForumProvider, List<OTDivision>>(
-            (value) => value.divisionCache)];
-    OTDivision? division = context
-        .select<ForumProvider, OTDivision?>((value) => value.currentDivision);
+    final harmony = PlatformX.isHarmonyOS;
+    final forum = harmony ? context.watch<ForumProvider>() : context.read<ForumProvider>();
+    final catalog = harmony
+        ? ForumRepository.getInstance().divisionsForTabs
+        : context.select<ForumProvider, List<OTDivision>>((value) => value.divisionCache);
+    if (harmony && !forum.isUserInitialized && catalog.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final divisions = [homepageDivision, ...catalog];
+    final selectedId = forum.currentDivisionId;
+    final division = !harmony
+        ? context.select<ForumProvider, OTDivision?>((value) => value.currentDivision)
+        : selectedId is DivisionId
+        ? divisions.where((item) => item.division_id == selectedId.id).firstOrNull
+        : null;
 
     int currentIndex = 0;
     if (division != null) {
       currentIndex = divisions.indexOf(division);
+    }
+    void chooseDivision(OTDivision chosen) {
+      context.read<ForumProvider>().currentDivisionId = chosen.division_id == null
+          ? Homepage() : DivisionId(chosen.division_id!);
+      ChangeDivisionEvent(chosen).fire();
+    }
+
+    if (harmony) {
+      return Semantics(label: S.of(context).harmony_divisions, container: true,
+        child: HarmonyFilters<OTDivision>(values: divisions, label: (item) => item.name ?? '',
+          selected: (item) => item.division_id == division?.division_id, choose: chooseDivision));
     }
     return Expanded(
       child: TagContainer(
@@ -161,18 +189,7 @@ class OTTitle extends StatelessWidget {
           wrapped: false,
           singleChoice: true,
           defaultChoice: currentIndex,
-          onChoice: (Tag tag, list) {
-            if (tag.tagTitle == homepageDivision.name) {
-              division = homepageDivision;
-              context.read<ForumProvider>().currentDivisionId = Homepage();
-            } else {
-              division =
-                divisions.firstWhere((element) => element.name == tag.tagTitle);
-            context.read<ForumProvider>().currentDivisionId =
-                DivisionId(division!.division_id!);
-            }
-            ChangeDivisionEvent(division!).fire();
-          },
+          onChoice: (Tag tag, list) => chooseDivision(divisions.firstWhere((item) => item.name == tag.tagTitle)),
           tagList: divisions
               .map((e) => Tag(
                   e.name,
@@ -208,7 +225,21 @@ class ForumSubpage extends PlatformSubpage<ForumSubpage> {
       ];
 
   @override
+  bool get prominentHarmonyTitle => true;
+
+  @override
   Create<Widget> get title => (cxt) => Text(S.of(cxt).forum);
+
+  @override
+  Iterable<AppBarButtonItem> orderHarmonyActions(
+    List<AppBarButtonItem> leading,
+    List<AppBarButtonItem> trailing,
+  ) => [
+    ...trailing.where((item) => item.useCustomWidget),
+    trailing.last,
+    ...leading,
+    ...trailing.take(trailing.length - 1).where((item) => !item.useCustomWidget),
+  ];
 
   @override
   Create<List<AppBarButtonItem>> get trailing => (cxt) {
@@ -295,7 +326,7 @@ class ForumSubpage extends PlatformSubpage<ForumSubpage> {
             }
           }),
           AppBarButtonItem(
-              S.of(cxt).new_post, Icon(PlatformIcons(cxt).addCircled), () {
+              S.of(cxt).new_post, Icon(PlatformX.isHarmonyOS ? Icons.send_rounded : PlatformIcons(cxt).addCircled), () {
             if (cxt.read<ForumProvider>().isUserInitialized) {
               CreateNewPostEvent().fire();
             }
@@ -308,6 +339,7 @@ class ForumSubpage extends PlatformSubpage<ForumSubpage> {
 
   @override
   void onFirstShownAsHomepage(BuildContext parentContext) {
+    if (PlatformX.isHarmonyOS) return;
     // Add watermark when first shown as homepage
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Watermark.addWatermark(parentContext);
@@ -322,10 +354,14 @@ class ForumSubpage extends PlatformSubpage<ForumSubpage> {
         // Subpage is always mounted even if it is invisible.
         // Monitoring within State lifecycle methods like `initState` and `dispose` isn't effective.
         // So we have to count on the onViewStateChanged hook to add/remove watermark.
-        Watermark.addWatermark(parentContext);
+        if (PlatformX.isHarmonyOS) {
+          unawaited(ForumRepository.getInstance().refreshUnread());
+        } else {
+          Watermark.addWatermark(parentContext);
+        }
         break;
       case SubpageViewState.INVISIBLE:
-        Watermark.remove();
+        if (!PlatformX.isHarmonyOS) Watermark.remove();
         break;
     }
   }
@@ -373,10 +409,11 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
       StateStreamListener();
   final StateStreamListener<ChangeDivisionEvent> _divisionChangedSubscription =
       StateStreamListener();
-  final GlobalKey<RefreshIndicatorState> indicatorKey =
-      GlobalKey<RefreshIndicatorState>();
+  final GlobalKey<DanxiRefreshState> indicatorKey =
+      GlobalKey<DanxiRefreshState>();
   final GlobalKey<AutoBannerState> bannerKey = GlobalKey<AutoBannerState>();
 
+  StreamSubscription<ForumCollectionChange>? _collectionChanges;
   String? _tagFilter;
   DateTime? _createdAfter; // inclusive
   DateTime? _createdBefore; // exclusive
@@ -406,9 +443,17 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
   Future<List<OTHole>?> _loadContent(int page) async {
     // Initialize the user token from shared preferences.
     // If no token, NotLoginError will be thrown.
-    if (!context.read<ForumProvider>().isUserInitialized) {
-      await ForumRepository.getInstance().initializeRepo();
-      context.read<ForumProvider>().currentDivisionId = Homepage();
+    final forum = context.read<ForumProvider>();
+    final repository = ForumRepository.getInstance();
+    if (!forum.isUserInitialized) {
+      await repository.initializeRepo();
+      if (!mounted) return [];
+      if (!PlatformX.isHarmonyOS || forum.currentDivisionId == null) {
+        forum.currentDivisionId = const Homepage();
+      }
+    }
+    if (PlatformX.isHarmonyOS && page == 1 && _postsType == PostsType.NORMAL_POSTS) {
+      unawaited(repository.prepareHarmonyDivisions());
     }
 
     bool answered =
@@ -533,6 +578,9 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
   /// Refresh the whole list.
   Future<void> refreshList({bool queueDataClear = true}) async {
     adaptLayer.reset();
+    if (PlatformX.isHarmonyOS && _postsType == PostsType.NORMAL_POSTS) {
+      unawaited(ForumRepository.getInstance().refreshUnread());
+    }
     try {
       if (_postsType == PostsType.FAVORED_DISCUSSION) {
         await ForumRepository.getInstance().getFavoriteHoleId();
@@ -593,6 +641,8 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
   void initState() {
     super.initState();
     _fieldInitComplete = false;
+    // Only the main feed owns the compose, division and toolbar refresh commands.
+    if (PlatformX.isHarmonyOS && (widget.arguments?.isNotEmpty ?? false)) return;
     _postSubscription.bindOnlyInvalid(
         Constant.eventBus.on<CreateNewPostEvent>().listen((_) async {
           final currentDivision = getDivisionId(context);
@@ -671,6 +721,31 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
       } else if (widget.arguments?.containsKey('showFilterByMe') ?? false) {
         _postsType = PostsType.FILTER_BY_ME;
       }
+      if (PlatformX.isHarmonyOS &&
+          (_postsType == PostsType.FAVORED_DISCUSSION ||
+              _postsType == PostsType.SUBSCRIBED_DISCUSSION)) {
+        final collection = _postsType == PostsType.FAVORED_DISCUSSION
+            ? ForumCollection.favorites
+            : ForumCollection.subscriptions;
+        _collectionChanges = Constant.eventBus
+            .on<ForumCollectionChange>()
+            .where((event) => event.collection == collection)
+            .listen((event) {
+              if (!mounted) return;
+              if (!event.added) {
+                listViewController.removeItem(event.hole);
+              } else if (listViewController.indexOf(event.hole) < 0) {
+                final previous = List.generate(
+                  listViewController.length(),
+                  listViewController.getElementAt,
+                );
+                listViewController.replaceAllDataWith([
+                  event.hole,
+                  ...previous,
+                ]);
+              }
+            });
+      }
       _fieldInitComplete = true;
     }
     super.didChangeDependencies();
@@ -682,6 +757,52 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
     _postSubscription.cancel();
     _refreshSubscription.cancel();
     _divisionChangedSubscription.cancel();
+    _collectionChanges?.cancel();
+  }
+
+  @override
+  double harmonySearchExtent(BuildContext context) =>
+      _postsType == PostsType.NORMAL_POSTS && context.select<ForumProvider, bool>((f) => f.isUserInitialized)
+        ? HarmonyForumHeader.searchExtent : 0;
+
+  @override
+  double harmonyPinnedHeight(BuildContext context) =>
+      harmonySearchExtent(context) > 0
+      ? 56 + HarmonyForumHeader.personalHeight(context)
+      : 56;
+
+  @override
+  Widget harmonyHeader(
+    BuildContext context,
+    String title,
+    List<HarmonyAction> actions,
+    double progress,
+  ) {
+    if (harmonySearchExtent(context) == 0)
+      return super.harmonyHeader(context, title, actions, progress);
+    const personal = ['notifications', 'subscriptions', 'favorites'];
+    return Selector<ForumProvider, (bool, bool)>(
+      selector: (_, provider) => (provider.hasUnread, provider.hasUnreadDiscussion),
+      builder: (c, unread, _) => HarmonyForumHeader(
+        title: title,
+        progress: progress,
+        actions: [
+          ...actions.where((a) => !personal.contains(a.icon) && a.icon != 'compose'),
+          ...actions.where((a) => a.icon == 'compose'),
+        ],
+        personalActions: [
+          for (final icon in personal) ...actions.where((a) => a.icon == icon),
+        ],
+        hasUnread: unread.$1,
+        hasSubscriptionUnread: unread.$2,
+        searchHint: S.of(c).harmony_forum_search,
+        search: () => smartNavigatorPush(
+          c,
+          '/bbs/search',
+          forcePushOnMainNavigator: true,
+        ),
+      ),
+    );
   }
 
   @override
@@ -760,15 +881,15 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
           : BoxDecoration(
               image:
                   DecorationImage(image: _backgroundImage!, fit: BoxFit.cover)),
-      child: RefreshIndicator(
+      child: DanxiRefresh(
         // Make the indicator listen to [ScrollNotification] from deeper located [PagedListView].
         notificationPredicate: (notification) => true,
-        edgeOffset: MediaQuery.of(context).padding.top,
+        edgeOffset: PlatformX.isHarmonyOS ? HarmonyScrollInsets.topOf(context) : MediaQuery.paddingOf(context).top,
         key: indicatorKey,
         color: Theme.of(context).colorScheme.secondary,
         backgroundColor: DialogTheme.of(context).backgroundColor,
         onRefresh: () async {
-          HapticFeedback.mediumImpact();
+          if (!PlatformX.isHarmonyOS) HapticFeedback.mediumImpact();
           // Refresh the list...
           await refreshList();
           // Update the banner list
@@ -832,14 +953,27 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
         pagedController: listViewController,
         withScrollbar: true,
         scrollController: PrimaryScrollController.of(context),
+        physics: PlatformX.isHarmonyOS &&
+                HarmonyScrollInsets.topOf(context) > 0 &&
+                harmonySearchExtent(context) > 0
+            ? const _ForumSearchScrollPhysics()
+            : const AlwaysScrollableScrollPhysics(),
         startPage: 1,
         // Avoiding extra padding from ListView. We have added it in [SliverSafeArea].
-        padding: padding,
+        padding: PlatformX.isHarmonyOS ? EdgeInsets.only(top: HarmonyScrollInsets.topOf(context), bottom: MediaQuery.paddingOf(context).bottom + 12) : padding,
         builder: _buildListItem,
         headBuilder: (context) => Column(
           children: [
+            if (PlatformX.isHarmonyOS && _postsType == PostsType.SUBSCRIBED_DISCUSSION)
+              Selector<ForumProvider, bool>(selector: (_, forum) => forum.hasUnreadDiscussion,
+                builder: (c, unread, _) => unread ? ListTile(
+                  leading: Badge(child: HarmonyGlyph(HarmonySymbols.notifications, color: Theme.of(c).colorScheme.primary)),
+                  title: Text(S.of(c).harmony_subscription_activity),
+                  trailing: const HarmonyGlyph(HarmonySymbols.next, size: 16),
+                  onTap: () => smartNavigatorPush(c, '/bbs/messages', arguments: {'discussionUpdates': true}, forcePushOnMainNavigator: true),
+                ) : const SizedBox.shrink()),
             if (_postsType == PostsType.NORMAL_POSTS) ...[
-              buildForumTopBar(),
+              if (PlatformX.isHarmonyOS) const OTTitle() else buildForumTopBar(),
               _autoSilenceNotice(),
               AutoBanner(
                   key: bannerKey,
@@ -862,7 +996,7 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
         ),
         loadingBuilder: (BuildContext context) => Container(
             padding: const EdgeInsets.all(8),
-            child: Center(child: PlatformCircularProgressIndicator())),
+            child: Center(child: DanxiLoading())),
         endBuilder: (context) => Center(
             child: Padding(
           padding: const EdgeInsets.only(bottom: 16),
@@ -880,11 +1014,11 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
             )),
         fatalErrorBuilder: (_, error) {
           if (error is NotLoginError) {
-            return OTWelcomeWidget(loginCallback: () async {
+            return Padding(padding: EdgeInsets.only(top: HarmonyScrollInsets.topOf(context)), child: OTWelcomeWidget(loginCallback: () async {
               await smartNavigatorPush(context, "/bbs/login",
                   arguments: {"info": StateProvider.personInfo.value!});
               onLogin();
-            });
+            }));
           } else if (error is QuizUnansweredError) {
             return OTQuizWidget(successCallback: () async {
               // Update user data
@@ -1032,8 +1166,14 @@ typedef TimeBasedDataReceiver<T> = Future<List<T>?> Function(T? lastElement);
 
 Widget buildForumTopBar() => Selector<ForumProvider, bool>(
     selector: (_, model) => model.isUserInitialized,
-    builder: (context, userInitialized, _) => userInitialized
-        ? Row(
+    builder: (context, userInitialized, _) => !userInitialized ? const SizedBox()
+        : PlatformX.isHarmonyOS ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: HarmonySearchField(
+              hint: S.of(context).harmony_forum_search,
+              onTap: () => smartNavigatorPush(context, '/bbs/search', forcePushOnMainNavigator: true))),
+            const OTTitle(),
+          ])
+        : Row(
             children: [
               Padding(
                 padding: PlatformX.isMaterial(context)
@@ -1050,8 +1190,36 @@ Widget buildForumTopBar() => Selector<ForumProvider, bool>(
               ),
               const OTTitle()
             ],
-          )
-        : const SizedBox());
+          ));
+
+class _ForumSearchScrollPhysics extends AlwaysScrollableScrollPhysics {
+  const _ForumSearchScrollPhysics({super.parent});
+
+  @override
+  _ForumSearchScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ForumSearchScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(ScrollMetrics position, double velocity) {
+    const travel = HarmonyForumHeader.searchExtent;
+    final expanded = position.minScrollExtent;
+    final collapsed = expanded + travel;
+    final offset = position.pixels - expanded;
+    if (position.outOfRange || offset <= 0 || offset >= travel) {
+      return super.createBallisticSimulation(position, velocity);
+    }
+
+    final canCollapse = position.maxScrollExtent >= collapsed;
+    final target = canCollapse && offset >= travel / 2 ? collapsed : expanded;
+    return ScrollSpringSimulation(
+      spring,
+      position.pixels,
+      target,
+      0,
+      tolerance: toleranceFor(position),
+    );
+  }
+}
 
 /// The delegate to show the tab switch as a floating header.
 class ForumTabDelegate extends SliverPersistentHeaderDelegate {

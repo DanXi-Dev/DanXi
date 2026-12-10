@@ -23,8 +23,8 @@ import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/repository/fdu/time_table_repository.dart';
 import 'package:dan_xi/util/master_detail_view.dart';
 import 'package:dan_xi/util/platform_universal.dart';
+import 'package:dan_xi/platform/harmony/harmony_timetable_repository.dart';
 import 'package:dan_xi/util/retrier.dart';
-import 'package:dan_xi/util/vague_time.dart';
 import 'package:dan_xi/widget/time_table/day_events.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -41,9 +41,13 @@ class NextCourseFeature extends Feature {
   @override
   bool get loadOnTap => false;
 
+  TimeTable? _schedule;
+  int _revision = 0;
+  int? _clockMinute;
   LiveCourseModel? _data;
+  LiveCourseModel? get liveCourse => status is ConnectionDone ? _data : null;
 
-  Future<void> _loadCourse() async {
+  Future<void> _loadCourse(int revision) async {
     status = const ConnectionConnecting();
     if (!TimeTableRepository.getInstance().hasCache()) {
       // No cache indicates the user has never accessed timetable page.
@@ -52,38 +56,69 @@ class NextCourseFeature extends Feature {
       // Instead, the user should be prompted to visit timetable page.
       throw const TimeTableSetupRequiredException();
     }
-    TimeTable? timetable = await Retrier.runAsyncWithRetry(() async {
+    final harmony = PlatformX.isHarmonyOS;
+    final timetable = await Retrier.runAsyncWithRetry(() async {
+      final settings = SettingsProvider.getInstance();
+      if (harmony) {
+        return HarmonyTimetableRepository.instance.loadTimeTable(
+          settings.timetableSemester, settings.thisSemesterStartDate);
+      }
       await Future.delayed(const Duration(milliseconds: 500));
-      return await TimeTableRepository.getInstance().loadTimeTable(
-        SettingsProvider.getInstance().timetableSemester,
-        SettingsProvider.getInstance().thisSemesterStartDate
-      );
+      return TimeTableRepository.getInstance().loadTimeTable(
+        settings.timetableSemester, settings.thisSemesterStartDate);
     });
-    _data = getNextCourse(timetable!);
-    status = const ConnectionDone();
-    notifyUpdate();
+    if (_revision != revision) return;
+    if (!harmony) {
+      _data = getNextCourse(timetable!);
+      status = const ConnectionDone();
+      notifyUpdate();
+      return;
+    }
+    refreshClock(TimeTable.mergeManuallyAddedCourses(
+      timetable!, SettingsProvider.getInstance().manualAddedCourses,
+    ));
   }
 
-  LiveCourseModel getNextCourse(TimeTable table) {
+  void refreshClock([TimeTable? schedule]) {
+    final minute = DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute;
+    if (schedule != null) {
+      _revision++;
+      _schedule = schedule;
+    } else if (_schedule == null || _clockMinute == minute || status is! ConnectionDone) {
+      return;
+    }
+    _clockMinute = minute;
+    _data = getNextCourse(_schedule!, time: DateTime.now());
+    status = const ConnectionDone();
+    if (context?.mounted == true) notifyUpdate();
+  }
+
+  LiveCourseModel getNextCourse(TimeTable table, {DateTime? time}) {
     Event? thisCourse;
     Event? nextCourse;
     Set<int> countedSlots = {};
-    TimeNow now = table.now();
+    TimeNow now = table.now(time);
     DayEvents dayEvents = table.toDayEvents(now.week,
         compact: TableDisplayType.FULL)[now.weekday];
     dayEvents.events.sort((a, b) => a.time.slot.compareTo(b.time.slot));
+    final slots = TimeTable.kCourseSlotStartTime;
     for (var element in dayEvents.events) {
-      VagueTime startTime = TimeTable.kCourseSlotStartTime[element.time.slot];
-      DateTime exactStartTime = startTime.toExactTime();
-      if (exactStartTime.isBefore(DateTime.now()) &&
+      final slot = element.time.slot;
+      if (time != null && (slot < 0 || slot >= slots.length)) continue;
+      final startTime = slots[slot];
+      final exactStartTime = startTime.toExactTime(time);
+      final started = time == null
+          ? exactStartTime.isBefore(DateTime.now())
+          : !exactStartTime.isAfter(time);
+      if (started &&
           exactStartTime
               .add(const Duration(minutes: TimeTable.MINUTES_OF_COURSE))
-              .isAfter(DateTime.now())) {
+              .isAfter(time ?? DateTime.now())) {
         thisCourse = element;
       }
-      if (exactStartTime.isAfter(DateTime.now())) {
+      if (exactStartTime.isAfter(time ?? DateTime.now())) {
         nextCourse ??= element;
-        countedSlots.add(element.time.slot);
+        countedSlots.add(slot);
       }
     }
     return LiveCourseModel(thisCourse, nextCourse, countedSlots.length);
@@ -95,9 +130,11 @@ class NextCourseFeature extends Feature {
     // If user needs to refresh the data, [refreshSelf()] will be called on the whole page,
     // not just FeatureContainer. So the feature will be recreated then.
     if (status is ConnectionNone) {
-      _loadCourse().catchError((error, stackTrace) {
+      final revision = ++_revision;
+      loadRequest = _loadCourse(revision).catchError((error, stackTrace) {
+        if (revision != _revision) return;
         status = ConnectionFailed(error, stackTrace);
-        notifyUpdate();
+        if (context?.mounted == true) notifyUpdate();
       });
     }
   }
@@ -145,6 +182,8 @@ class NextCourseFeature extends Feature {
     refreshData();
   }
 
+  void openExams() => smartNavigatorPush(context!, '/exam/detail');
+
   @override
   Widget get trailing => InkWell(
         child: Column(
@@ -161,7 +200,7 @@ class NextCourseFeature extends Feature {
             ),
           ],
         ),
-        onTap: () => smartNavigatorPush(context!, '/exam/detail'),
+        onTap: openExams,
       );
 
   @override

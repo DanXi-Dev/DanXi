@@ -18,6 +18,7 @@
 import 'dart:convert';
 
 import 'package:dan_xi/repository/base_repository.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dio/dio.dart';
 
 class FudanLibraryRepository extends BaseRepositoryWithDio {
@@ -31,13 +32,19 @@ class FudanLibraryRepository extends BaseRepositoryWithDio {
   factory FudanLibraryRepository.getInstance() => _instance;
 
   Future<Map<String, String>> getLibraryRawData() async {
-    Response<String> r = await dio.post(_INFO_URL);
+    final harmony = PlatformX.isHarmonyOS;
+    final Response<String> r = await dio.post(_INFO_URL,
+        options: harmony ? Options(contentType: Headers.jsonContentType, responseType: ResponseType.plain) : null);
     final jsonData = json.decode(r.data!);
     final campusToInNum = <String, String>{};
     for (final item in jsonData['data']) {
       final campusName = item['campusName'];
       final inNum = item['inNum'];
-      campusToInNum[campusName] = inNum;
+      if (!harmony) {
+        campusToInNum[campusName] = inNum;
+      } else if (campusName is String && inNum != null) {
+        campusToInNum[campusName] = inNum.toString();
+      }
     }
     return campusToInNum;
   }

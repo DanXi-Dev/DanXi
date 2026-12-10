@@ -1,0 +1,12 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "復旦校園助手" },
+    { "name": "EntryAbility_desc", "value": "復旦校園助手" },
+    { "name": "EntryAbility_label", "value": "旦撻" },
+    { "name": "shortcut_fudan_qr", "value": "復旦碼" },
+    { "name": "widget_timetable_title", "value": "今日課程" },
+    { "name": "widget_timetable_description", "value": "在桌面查看上課時間和教室" },
+    { "name": "widget_timetable_empty", "value": "今天無課" },
+    { "name": "widget_timetable_sync", "value": "開啟旦撻同步課表" }
+  ]
+}

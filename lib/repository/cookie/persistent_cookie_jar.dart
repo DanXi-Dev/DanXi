@@ -23,6 +23,7 @@ import 'dart:io';
 import 'package:cookie_jar/src/serializable_cookie.dart';
 import 'package:dan_xi/repository/cookie/independent_cookie_jar.dart';
 import 'package:dan_xi/util/shared_preferences.dart';
+import 'package:flutter/foundation.dart' show protected;
 
 /// A [IndependentCookieJar] that persists cookies to [XSharedPreferences].
 ///
@@ -35,20 +36,25 @@ class PersistentCookieJar extends IndependentCookieJar {
   Timer? _debounceTimer;
   bool _dirty = false;
 
-  PersistentCookieJar(this._preferences);
+  PersistentCookieJar(this._preferences, {super.scope});
 
   @override
   Future<void> replaceCookie(CookieStorageKey key, Cookie? cookie) async {
     await super.replaceCookie(key, cookie);
-    _scheduleSave();
+    scheduleSave();
   }
 
   @override
   Future<void> deleteAll() async {
     await super.deleteAll();
+    await clearSavedSession();
+  }
+
+  @protected
+  Future<void> clearSavedSession() async {
     _debounceTimer?.cancel();
     _dirty = false;
-    await _preferences.remove(KEY_SESSION_COOKIES);
+    await removeStoredSession();
   }
 
   /// Restore cookies from [XSharedPreferences].
@@ -60,8 +66,7 @@ class PersistentCookieJar extends IndependentCookieJar {
     String? json = _preferences.getString(KEY_SESSION_COOKIES);
     if (json == null) return;
     try {
-      Map<String, dynamic> data =
-          jsonDecode(json) as Map<String, dynamic>;
+      Map<String, dynamic> data = jsonDecode(json) as Map<String, dynamic>;
       _restoreCookieMap(data['domain'], domainCookies);
       _restoreCookieMap(data['host'], hostCookies);
     } catch (_) {}
@@ -77,7 +82,8 @@ class PersistentCookieJar extends IndependentCookieJar {
     await _persistToDisk();
   }
 
-  void _scheduleSave() {
+  @protected
+  void scheduleSave() {
     _dirty = true;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(seconds: 2), () {
@@ -86,10 +92,16 @@ class PersistentCookieJar extends IndependentCookieJar {
   }
 
   Future<void> _persistToDisk() async {
-    String json = jsonEncode(_toJson());
-    await _preferences.setString(KEY_SESSION_COOKIES, json);
+    await writeStoredSession();
     _dirty = false;
   }
+
+  @protected
+  Future<bool> writeStoredSession() =>
+      _preferences.setString(KEY_SESSION_COOKIES, jsonEncode(_toJson()));
+
+  @protected
+  Future<bool> removeStoredSession() => _preferences.remove(KEY_SESSION_COOKIES);
 
   Map<String, dynamic> _toJson() {
     return <String, dynamic>{
@@ -99,9 +111,13 @@ class PersistentCookieJar extends IndependentCookieJar {
   }
 
   static Map<String, dynamic> _serializeCookieMap(
-      Map<String?, Map<String, Map<String, SerializableCookie>>> map) {
+    Map<String?, Map<String, Map<String, SerializableCookie>>> map,
+  ) {
     Map<String, dynamic> result = <String, dynamic>{};
-    map.forEach((String? domain, Map<String, Map<String, SerializableCookie>> pathMap) {
+    map.forEach((
+      String? domain,
+      Map<String, Map<String, SerializableCookie>> pathMap,
+    ) {
       if (domain == null) return;
       Map<String, dynamic> pathResult = <String, dynamic>{};
       pathMap.forEach((String path, Map<String, SerializableCookie> cookieMap) {
@@ -123,8 +139,9 @@ class PersistentCookieJar extends IndependentCookieJar {
   }
 
   static void _restoreCookieMap(
-      dynamic jsonData,
-      Map<String?, Map<String, Map<String, SerializableCookie>>> target) {
+    dynamic jsonData,
+    Map<String?, Map<String, Map<String, SerializableCookie>>> target,
+  ) {
     if (jsonData is! Map<String, dynamic>) return;
     jsonData.forEach((String domain, dynamic pathMap) {
       if (pathMap is! Map<String, dynamic>) return;
@@ -135,8 +152,7 @@ class PersistentCookieJar extends IndependentCookieJar {
         cookieMap.forEach((String name, dynamic cookieStr) {
           if (cookieStr is! String) return;
           try {
-            SerializableCookie cookie =
-                SerializableCookie.fromJson(cookieStr);
+            SerializableCookie cookie = SerializableCookie.fromJson(cookieStr);
             if (!cookie.isExpired()) {
               target[domain]![path]![name] = cookie;
             }

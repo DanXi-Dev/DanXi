@@ -37,6 +37,19 @@ abstract class Feature {
   /// The current connection status of this feature.
   ConnectionStatus status = const ConnectionNone();
 
+  @protected
+  Future<void>? loadRequest;
+
+  /// Refresh a service the user has already opened without mounting hidden rows.
+  Future<void> refreshIfLoaded() async {
+    if (loadRequest == null || context?.mounted != true) return;
+    if (status is! ConnectionConnecting) {
+      status = const ConnectionNone();
+      buildFeature();
+    }
+    await loadRequest;
+  }
+
   /// Request [FeatureContainer] to update the widget status since they're changed.
   @nonVirtual
   void notifyUpdate() => container.doUpdate();
