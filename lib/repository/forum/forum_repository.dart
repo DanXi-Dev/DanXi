@@ -339,7 +339,7 @@ class ForumRepository extends BaseRepositoryWithDio {
 
   Future<List<OTHole>?> loadHoles(DateTime startTime, DivisionIdentifier? division,
       {int length = Constant.POST_COUNT_PER_PAGE,
-      String? tag,
+      List<String> tags = const [],
       SortOrder? sortOrder}) async {
     sortOrder ??= SortOrder.LAST_REPLIED;
 
@@ -351,6 +351,7 @@ class ForumRepository extends BaseRepositoryWithDio {
           queryParameters: {
             "offset": startTime.toUtc().toIso8601String(),
             "size": length,
+            if (tags.isNotEmpty) "tags": tags,
             "order": sortOrder.getInternalString()
           },
           headers: _tokenHeader);
@@ -362,7 +363,7 @@ class ForumRepository extends BaseRepositoryWithDio {
             "start_time": startTime.toUtc().toIso8601String(),
             if (division is DivisionId) "division_id": division.id,
             "length": length,
-            "tag": tag,
+            if (tags.isNotEmpty) "tags": tags,
             "order": sortOrder.getInternalString()
           },
           headers: _tokenHeader);

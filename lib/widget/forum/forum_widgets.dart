@@ -72,13 +72,13 @@ void launchUrlWithNotice(BuildContext context, LinkableElement link) async {
 
 /// Turn tags into Widgets
 Widget generateTagWidgets(BuildContext context, OTHole? e,
-    void Function(String?) onTap, bool useAccessibilityColoring) {
+    void Function(String) onTap, bool useAccessibilityColoring) {
   if (e == null || e.tags == null) return const SizedBox.shrink();
   List<Widget> tags = [];
   for (var element in e.tags!) {
-    if (element.name == KEY_NO_TAG) continue;
+    if (element.name == null || element.name == KEY_NO_TAG) continue;
     tags.add(RectangularChip(
-      onTap: () => onTap(element.name),
+      onTap: () => onTap(element.name!),
       label: Constant.withZwb(element.name),
       color: useAccessibilityColoring
           ? Theme.of(context).textTheme.bodyLarge!.color
@@ -203,10 +203,10 @@ class OTHoleWidget extends StatelessWidget {
                           Expanded(
                             flex: postElement.tags?.length.clamp(1, 4) ?? 1,
                             child: generateTagWidgets(context, postElement,
-                                (String? tagName) {
+                                (String tagName) {
                                   smartNavigatorPush(context,
                                       '/bbs/discussions',
-                                      arguments: {"tagFilter": tagName},
+                                      arguments: {"tagFilters": [tagName]},
                                       forcePushOnMainNavigator: true);
                                 },
                                 context
@@ -547,9 +547,9 @@ class OTFloorWidget extends StatelessWidget {
               // Since [Card] has a margin on top of 8 units,
               // Remove padding on buttom, in order to keep the tags appear vertically aligned to the center
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-              child: generateTagWidgets(context, parentHole, (String? tagName) {
+              child: generateTagWidgets(context, parentHole, (String tagName) {
                 smartNavigatorPush(context, '/bbs/discussions',
-                    arguments: {"tagFilter": tagName},
+                    arguments: {"tagFilters": [tagName]},
                     forcePushOnMainNavigator: true);
               }, SettingsProvider.getInstance().useAccessibilityColoring)),
           card,

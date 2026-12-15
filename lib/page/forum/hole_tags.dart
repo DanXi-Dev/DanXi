@@ -67,11 +67,14 @@ class BBSTagsPageState extends State<BBSTagsPage> {
               future: _content,
               successBuilder: (context, snapshot) => BBSTagsContainer(
                 tags: snapshot.data,
-                onTap: (e) => smartNavigatorPush(context, '/bbs/discussions',
-                    arguments: {
-                      "tagFilter": e.name,
-                    },
-                    forcePushOnMainNavigator: true),
+                onTap: (e) {
+                  if (e.name == null) return;
+                  smartNavigatorPush(context, '/bbs/discussions',
+                      arguments: {
+                        "tagFilters": [e.name!],
+                      },
+                      forcePushOnMainNavigator: true);
+                },
               ),
               errorBuilder: (BuildContext context,
                       AsyncSnapshot<List<OTTag>?> snapShot) =>
