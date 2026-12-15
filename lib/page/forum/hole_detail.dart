@@ -42,6 +42,7 @@ import 'package:dan_xi/util/watermark.dart';
 import 'package:dan_xi/widget/forum/ai_summary_sheet.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
 import 'package:dan_xi/widget/forum/ottag_selector.dart';
+import 'package:dan_xi/widget/forum/post_filter_bar.dart';
 import 'package:dan_xi/widget/forum/post_render.dart';
 import 'package:dan_xi/widget/forum/render/base_render.dart';
 import 'package:dan_xi/widget/forum/render/render_impl.dart';
@@ -125,6 +126,8 @@ class BBSPostDetailState extends State<BBSPostDetail> {
   int? _highlightFloorId;
   Timer? _highlightTimer;
   Future<List<OTFloor>>? _loadAllContentFuture;
+  bool _filterShown = false;
+  PostFilterQuery _filterQuery = const PostFilterQuery.empty();
 
   final PagedListViewController<OTFloor> _listViewController =
       PagedListViewController<OTFloor>();
@@ -394,6 +397,9 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         shouldScrollToEnd = true;
       });
     }
+    if (mounted && _filterShown) {
+      setState(_loadAllForFilter);
+    }
   }
 
   @override
@@ -544,6 +550,9 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                       });
                     }),
                 PopupMenuOption(
+                    label: S.of(context).search,
+                    onTap: (_) => _toggleFilter()),
+                PopupMenuOption(
                     label: selectedPerson == hole.floors?.first_floor?.anonyname
                         ? S.of(context).show_all_replies
                         : S.of(context).only_show_dz,
@@ -619,7 +628,16 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                   ? const Icon(Icons.more_vert)
                   : const Icon(CupertinoIcons.ellipsis),
             ),
-          ],
+          ] else
+            PlatformIconButton(
+              padding: EdgeInsets.zero,
+              icon: Icon(PlatformX.isMaterial(context)
+                  ? (_filterShown ? Icons.search_off : Icons.search)
+                  : (_filterShown
+                      ? CupertinoIcons.xmark_circle
+                      : CupertinoIcons.search)),
+              onPressed: _toggleFilter,
+            ),
           if (_renderModel case ViewHistory())
             PlatformIconButton(
               padding: EdgeInsets.zero,
@@ -654,36 +672,60 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       body: Builder(
         // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
         builder: (context) {
+          final Widget listContent = switch (_renderModel) {
+            Normal() => RefreshIndicator(
+                edgeOffset: MediaQuery.of(context).padding.top,
+                color: Theme.of(context).colorScheme.secondary,
+                backgroundColor: Theme.of(context).dialogTheme.backgroundColor,
+                onRefresh: () async {
+                  HapticFeedback.mediumImpact();
+
+                  // when users pull to refresh under "only this person" mode,
+                  // the mode should be quited since if the floor is deep
+                  // the initial request won't fetch them, and the page will be blank.
+                  if ((_renderModel as Normal).selectedPerson !=
+                      (_renderModel as Normal)
+                          .hole
+                          .floors
+                          ?.first_floor
+                          ?.anonyname) {
+                    (_renderModel as Normal).selectedPerson = null;
+                  }
+                  await refreshListView();
+                },
+                child: pagedListView),
+            _ => pagedListView,
+          };
           final Widget content = Container(
             decoration: _backgroundImage == null
                 ? null
                 : BoxDecoration(
                     image: DecorationImage(
                         image: _backgroundImage!, fit: BoxFit.cover)),
-            child: switch (_renderModel) {
-              Normal() => RefreshIndicator(
-                  edgeOffset: MediaQuery.of(context).padding.top,
-                  color: Theme.of(context).colorScheme.secondary,
-                  backgroundColor: Theme.of(context).dialogTheme.backgroundColor,
-                  onRefresh: () async {
-                    HapticFeedback.mediumImpact();
-
-                    // when users pull to refresh under "only this person" mode,
-                    // the mode should be quited since if the floor is deep
-                    // the initial request won't fetch them, and the page will be blank.
-                    if ((_renderModel as Normal).selectedPerson !=
-                        (_renderModel as Normal)
-                            .hole
-                            .floors
-                            ?.first_floor
-                            ?.anonyname) {
-                      (_renderModel as Normal).selectedPerson = null;
-                    }
-                    await refreshListView();
-                  },
-                  child: pagedListView),
-              _ => pagedListView,
-            },
+            child: Column(
+              children: [
+                if (_filterShown)
+                  FutureBuilder<List<OTFloor>>(
+                    future: _loadAllContentFuture,
+                    builder: (context, snapshot) => PostFilterBar(
+                      query: _filterQuery,
+                      onChanged: (query) =>
+                          setState(() => _filterQuery = query),
+                      onClose: _toggleFilter,
+                      isLoading:
+                          snapshot.connectionState == ConnectionState.waiting,
+                      topSafeArea: PlatformX.isCupertino(context),
+                    ),
+                  ),
+                Expanded(
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: _filterShown && PlatformX.isCupertino(context),
+                    child: listContent,
+                  ),
+                ),
+              ],
+            ),
           );
 
           if (!_shouldShowAiSummaryEntry || PlatformX.isMaterial(context)) {
@@ -702,6 +744,31 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         },
       ),
     ).withWatermarkRegion();
+  }
+
+  void _toggleFilter() {
+    setState(() {
+      _filterShown = !_filterShown;
+      if (_filterShown) {
+        _loadAllForFilter();
+      } else {
+        _filterQuery = const PostFilterQuery.empty();
+      }
+    });
+  }
+
+  void _loadAllForFilter() {
+    if (_renderModel is! Normal ||
+        _allDataLoaded ||
+        _loadAllContentFuture != null) {
+      return;
+    }
+    unawaited(
+      _loadAllContent().catchError((Object e, StackTrace st) {
+        if (mounted) Noticing.showErrorDialog(context, e, trace: st);
+        return const <OTFloor>[];
+      }),
+    );
   }
 
   bool get _shouldShowAiSummaryEntry {
@@ -798,10 +865,14 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         (index) => _listViewController.getElementAt(index),
       );
     }
+    final Future<List<OTFloor>> future =
+        _loadAllContentFuture ??= _fetchAllContent();
     try {
-      return await (_loadAllContentFuture ??= _fetchAllContent());
+      return await future;
     } catch (_) {
-      _loadAllContentFuture = null;
+      if (identical(_loadAllContentFuture, future)) {
+        _loadAllContentFuture = null;
+      }
       rethrow;
     }
   }
@@ -1486,6 +1557,9 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       if (selectedPerson != null && floor.anonyname != selectedPerson) {
         return const SizedBox.shrink();
       }
+    }
+    if (!_filterQuery.matchesFloor(floor)) {
+      return const SizedBox.shrink();
     }
 
     Future<List<ImageUrlInfo>?> loadPageImage(
