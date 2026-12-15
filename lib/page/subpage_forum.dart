@@ -41,6 +41,7 @@ import 'package:dan_xi/util/haptic_feedback_util.dart';
 import 'package:dan_xi/widget/forum/auto_banner.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
 import 'package:dan_xi/widget/forum/login_widgets.dart';
+import 'package:dan_xi/widget/forum/post_filter_bar.dart';
 import 'package:dan_xi/widget/forum/render/render_impl.dart';
 import 'package:dan_xi/widget/forum/tag_selector/selector.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
@@ -381,6 +382,8 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
   DateTime? _createdAfter; // inclusive
   DateTime? _createdBefore; // exclusive
   PostsType _postsType = PostsType.NORMAL_POSTS;
+  bool _filterShown = false;
+  PostFilterQuery _filterQuery = const PostFilterQuery.empty();
 
   ListDelegate? _delegate;
 
@@ -699,6 +702,7 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
               PostsType.SUBSCRIBED_DISCUSSION => S.of(context).subscriptions,
               _ => throw Exception("Unreachable"),
             }),
+            trailingActions: [_buildFilterToggleButton(context)],
           ),
           body: Builder(
             // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
@@ -713,6 +717,7 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
           appBar: PlatformAppBarX(
             title: Text(S.of(context).list_my_posts),
             trailingActions: [
+              _buildFilterToggleButton(context),
               PlatformIconButton(
                 padding: EdgeInsets.zero,
                 icon: Icon(Icons.restore_page),
@@ -740,6 +745,7 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           appBar: PlatformAppBarX(
             title: Text(S.of(context).filtering_by_tag(_tagFilter ?? "?")),
+            trailingActions: [_buildFilterToggleButton(context)],
           ),
           body: Builder(
             // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
@@ -786,10 +792,27 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
         child: Builder(builder: (context) {
           if (_postsType == PostsType.EXTERNAL_VIEW) {
             return _delegate!.build(context);
-          } else {
-            return _buildOTListView(context,
-                padding: buildTabBar ? EdgeInsets.zero : null);
           }
+          final Widget listView = _buildOTListView(context,
+              padding: buildTabBar ? EdgeInsets.zero : null);
+          return Column(
+            children: [
+              if (_filterShown)
+                PostFilterBar(
+                  query: _filterQuery,
+                  onChanged: (query) => setState(() => _filterQuery = query),
+                  onClose: _toggleFilter,
+                  topSafeArea: PlatformX.isCupertino(context),
+                ),
+              Expanded(
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: _filterShown && PlatformX.isCupertino(context),
+                  child: listView,
+                ),
+              ),
+            ],
+          );
         }),
       ),
     );
@@ -946,9 +969,31 @@ class ForumSubpageState extends PlatformSubpageState<ForumSubpage> {
         },
       );
 
+  void _toggleFilter() {
+    setState(() {
+      _filterShown = !_filterShown;
+      if (!_filterShown) {
+        _filterQuery = const PostFilterQuery.empty();
+      }
+    });
+  }
+
+  Widget _buildFilterToggleButton(BuildContext context) => PlatformIconButton(
+        padding: EdgeInsets.zero,
+        icon: Icon(PlatformX.isMaterial(context)
+            ? (_filterShown ? Icons.search_off : Icons.search)
+            : (_filterShown
+                ? CupertinoIcons.xmark_circle
+                : CupertinoIcons.search)),
+        onPressed: _toggleFilter,
+      );
+
   Widget _buildListItem(BuildContext context, ListProvider<OTHole>? _, int? __,
       OTHole postElement,
       {bool isPinned = false}) {
+    if (!_filterQuery.matchesHole(postElement)) {
+      return const SizedBox.shrink();
+    }
     // Avoid excluding pinned posts from favorite and subscription list
     bool isSpecialView = _postsType == PostsType.FAVORED_DISCUSSION ||
         _postsType == PostsType.SUBSCRIBED_DISCUSSION;
