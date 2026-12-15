@@ -367,7 +367,7 @@ Widget searchByTag(BuildContext context, String searchKeyword,
                       submit(context, searchKeyword);
                       smartNavigatorPush(context, '/bbs/discussions',
                           arguments: {
-                            "tagFilter": e.name,
+                            "tagFilters": [e.name!],
                             "searchDateRange": dateRange,
                           },
                           forcePushOnMainNavigator: true);
