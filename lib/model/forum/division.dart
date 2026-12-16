@@ -28,11 +28,23 @@ sealed class DivisionIdentifier {
 
 class Homepage extends DivisionIdentifier {
   const Homepage();
+
+  @override
+  bool operator ==(Object other) => other is Homepage;
+
+  @override
+  int get hashCode => (Homepage).hashCode;
 }
 
 class DivisionId extends DivisionIdentifier {
   final int id;
   const DivisionId(this.id);
+
+  @override
+  bool operator ==(Object other) => other is DivisionId && other.id == id;
+
+  @override
+  int get hashCode => Object.hash(DivisionId, id);
 }
 
 @JsonSerializable()
