@@ -21,6 +21,8 @@ import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/forum/division.dart';
 import 'package:dan_xi/model/forum/floor.dart';
 import 'package:dan_xi/model/forum/hole.dart';
+import 'package:dan_xi/page/forum/hole_detail.dart';
+import 'package:dan_xi/page/subpage_forum.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/paged_list_view_v2.dart';
 import 'package:flutter/material.dart';
@@ -476,6 +478,112 @@ void main() {
       expect(updated.subscription_count, 3);
       expect(updated.ai_summary_available, isTrue);
       expect(identical(original, updated), isFalse);
+    });
+  });
+
+  group('Forum mode keys and date-range filtering', () {
+    test('ForumFeedMode and HoleDetailMode implement value equality', () {
+      final start = DateTime(2026, 3, 1);
+      final end = DateTime(2026, 3, 10);
+
+      expect(const NormalFeed(), equals(NormalFeed()));
+      expect(const FavoritesFeed(), equals(FavoritesFeed()));
+      expect(const SubscriptionsFeed(), equals(SubscriptionsFeed()));
+      expect(const MyPostsFeed(), equals(MyPostsFeed()));
+      expect(
+        TagFeed(const ['test', 'extra'], createdAfter: start, createdBefore: end),
+        equals(
+          TagFeed(const ['test', 'extra'], createdAfter: start, createdBefore: end),
+        ),
+      );
+      expect(
+        TagFeed(const ['test', 'extra'], createdAfter: start, createdBefore: end)
+            .hashCode,
+        equals(
+          TagFeed(const ['test', 'extra'], createdAfter: start, createdBefore: end)
+              .hashCode,
+        ),
+      );
+      expect(
+        TagFeed(const ['test'], createdAfter: start),
+        isNot(equals(TagFeed(const ['other'], createdAfter: start))),
+      );
+
+      expect(const NormalHoleMode(42), equals(NormalHoleMode(42)));
+      expect(
+        const NormalHoleMode(42).hashCode,
+        equals(NormalHoleMode(42).hashCode),
+      );
+      expect(const NormalHoleMode(42), isNot(equals(const NormalHoleMode(43))));
+      expect(
+        SearchFloorMode('abc', (start, end), true),
+        equals(SearchFloorMode('abc', (start, end), true)),
+      );
+      expect(
+        SearchFloorMode('abc', (start, end), true).hashCode,
+        equals(SearchFloorMode('abc', (start, end), true).hashCode),
+      );
+      expect(const MyRepliesMode(), equals(MyRepliesMode()));
+      expect(const ViewHistoryMode(), equals(ViewHistoryMode()));
+      expect(const PunishmentHistoryMode(), equals(PunishmentHistoryMode()));
+    });
+
+    test('ForumFeedMode.fromArguments converts inclusive end date to exclusive upper bound', () {
+      final mode = ForumFeedMode.fromArguments({
+        'tagFilters': ['food', 'campus'],
+        'searchDateRange': (DateTime(2026, 3, 1), DateTime(2026, 3, 5)),
+      });
+      expect(
+        mode,
+        equals(
+          TagFeed(
+            const ['food', 'campus'],
+            createdAfter: DateTime(2026, 3, 1),
+            createdBefore: DateTime(2026, 3, 6),
+          ),
+        ),
+      );
+    });
+
+    test('isHoleInDateRange enforces [createdAfter, createdBefore)', () {
+      OTHole holeAt(String iso) =>
+          OTHole(1, 1, iso, iso, null, const [], 0, 0, null);
+
+      final after = DateTime.utc(2026, 3, 1);
+      final before = DateTime.utc(2026, 3, 6);
+
+      expect(
+        isHoleInDateRange(
+          holeAt('2026-02-28T23:59:59Z'),
+          createdAfter: after,
+          createdBefore: before,
+        ),
+        isFalse,
+      );
+      expect(
+        isHoleInDateRange(
+          holeAt('2026-03-01T00:00:00Z'),
+          createdAfter: after,
+          createdBefore: before,
+        ),
+        isTrue,
+      );
+      expect(
+        isHoleInDateRange(
+          holeAt('2026-03-05T23:59:59Z'),
+          createdAfter: after,
+          createdBefore: before,
+        ),
+        isTrue,
+      );
+      expect(
+        isHoleInDateRange(
+          holeAt('2026-03-06T00:00:00Z'),
+          createdAfter: after,
+          createdBefore: before,
+        ),
+        isFalse,
+      );
     });
   });
 }

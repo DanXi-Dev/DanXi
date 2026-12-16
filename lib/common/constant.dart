@@ -47,16 +47,6 @@ class Constant {
 
   static const SUPPORT_QQ_GROUP = "941342818";
 
-  /// The division name of the curriculum page. We use this to determine whether
-  /// we should show the curriculum page (instead of a normal forum division).
-  ///
-  /// See also:
-  ///
-  /// * [ListDelegate], which determines the page content per division.
-  /// * [PostsType], which can represent a special division.
-  /// * [OTDivision], whose name is what we compare with.
-  static const SPECIAL_DIVISION_FOR_CURRICULUM = "评教";
-
   /// The default user agent used by the app.
   ///
   /// Note that this is not the same as the user agent used by the WebView, or the
