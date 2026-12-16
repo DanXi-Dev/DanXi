@@ -268,6 +268,7 @@ class PagedListViewV2<T> extends HookWidget {
         // Re-check preconditions at frame end in case a refresh, reset, or
         // scroll-away happened after this callback was queued.
         if (context.mounted && canLoadMore()) {
+          // Fire the latestOnLoadMore (which is a function passed in!).
           unawaited(latestOnLoadMore.value());
         }
       });
