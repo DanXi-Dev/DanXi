@@ -52,6 +52,43 @@ class OTHole {
   OTHole(this.hole_id, this.division_id, this.time_created, this.time_updated,
       this.time_deleted, this.tags, this.view, this.reply, this.floors);
 
+  OTHole copyWith({
+    int? hole_id,
+    int? division_id,
+    String? time_created,
+    String? time_updated,
+    String? time_deleted,
+    List<OTTag>? tags,
+    int? view,
+    int? reply,
+    OTFloors? floors,
+    bool? hidden,
+    bool? locked,
+    bool? frozen,
+    int? favorite_count,
+    int? subscription_count,
+    bool? ai_summary_available,
+  }) {
+    return OTHole(
+      hole_id ?? this.hole_id,
+      division_id ?? this.division_id,
+      time_created ?? this.time_created,
+      time_updated ?? this.time_updated,
+      time_deleted ?? this.time_deleted,
+      tags ?? this.tags,
+      view ?? this.view,
+      reply ?? this.reply,
+      floors ?? this.floors,
+    )
+      ..hidden = hidden ?? this.hidden
+      ..locked = locked ?? this.locked
+      ..frozen = frozen ?? this.frozen
+      ..favorite_count = favorite_count ?? this.favorite_count
+      ..subscription_count = subscription_count ?? this.subscription_count
+      ..ai_summary_available =
+          ai_summary_available ?? this.ai_summary_available;
+  }
+
   /// Generate an empty BBSPost for special sakes.
   factory OTHole.dummy() => OTHole(-1, -1, "", "", "", [], -1, -1, null);
 

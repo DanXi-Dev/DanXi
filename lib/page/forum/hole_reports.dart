@@ -24,13 +24,13 @@ import 'package:dan_xi/model/forum/floor.dart';
 import 'package:dan_xi/model/forum/hole.dart';
 import 'package:dan_xi/model/forum/report.dart';
 import 'package:dan_xi/page/forum/hole_detail.dart';
-import 'package:dan_xi/page/subpage_forum.dart';
+import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/repository/forum/forum_repository.dart';
 import 'package:dan_xi/util/browser_util.dart';
 import 'package:dan_xi/util/master_detail_view.dart';
 import 'package:dan_xi/util/noticing.dart';
 import 'package:dan_xi/util/forum/human_duration.dart';
-import 'package:dan_xi/widget/libraries/paged_listview.dart';
+import 'package:dan_xi/widget/libraries/paged_list_view_v2.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:dan_xi/widget/libraries/top_controller.dart';
@@ -43,29 +43,147 @@ import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lazy_load_indexed_stack/lazy_load_indexed_stack.dart';
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+
+part 'hole_reports.g.dart';
+
+DateTime _endOfDay(DateTime date) =>
+    DateTime(date.year, date.month, date.day, 23, 59, 59);
+
+DateTime? _lastAuditCursor(List<OTAudit> items, DateTime? fallback) {
+  if (items.isEmpty) return fallback;
+  final raw = items.last.time_created;
+  return raw != null ? DateTime.tryParse(raw) ?? fallback : fallback;
+}
+
+List<OTAudit> _mergeAudits(List<OTAudit> existing, List<OTAudit> incoming) {
+  final seen = <int>{for (final a in existing) a.id};
+  return List<OTAudit>.unmodifiable([
+    ...existing,
+    for (final a in incoming)
+      if (seen.add(a.id)) a,
+  ]);
+}
+
+@Riverpod(retry: forumNoRetry)
+class ForumReports extends _$ForumReports {
+  static const int _pageSize = 10;
+  int _generation = 0;
+
+  @override
+  Future<PagedState<OTReport, int>> build() => _fetchFirstPage();
+
+  Future<PagedState<OTReport, int>> _fetchFirstPage() async {
+    final items =
+        await ForumRepository.getInstance().adminGetReports(0, _pageSize) ??
+            const <OTReport>[];
+    return PagedState<OTReport, int>(
+      items: List<OTReport>.unmodifiable(items),
+      cursor: items.length,
+      hasMore: items.isNotEmpty,
+    );
+  }
+
+  Future<void> loadMore() {
+    final gen = _generation;
+    return runLoadMore<OTReport, int>(
+      readState: () => state,
+      writeState: (next) => state = next,
+      isActive: () => ref.mounted && gen == _generation,
+      fetchNext: (current) async {
+        final offset = current.cursor ?? current.items.length;
+        final items = await ForumRepository.getInstance()
+                .adminGetReports(offset, _pageSize) ??
+            const <OTReport>[];
+        return (
+          items: items,
+          nextCursor: offset + items.length,
+          hasMore: items.isNotEmpty,
+        );
+      },
+    );
+  }
+
+  Future<void> refresh() async {
+    final fresh = await _fetchFirstPage();
+    if (!ref.mounted) return;
+    _generation++;
+    state = AsyncData(fresh);
+  }
+}
+
+@Riverpod(retry: forumNoRetry)
+class ForumAudits extends _$ForumAudits {
+  int _generation = 0;
+
+  @override
+  Future<PagedState<OTAudit, DateTime>> build(bool open, DateTime startDate) =>
+      _fetchFirstPage(open, startDate);
+
+  Future<PagedState<OTAudit, DateTime>> _fetchFirstPage(
+      bool open, DateTime startDate) async {
+    final items = await ForumRepository.getInstance().adminGetAuditFloors(
+            startDate, open, Constant.POST_COUNT_PER_PAGE) ??
+        const <OTAudit>[];
+    return PagedState<OTAudit, DateTime>(
+      items: List<OTAudit>.unmodifiable(items),
+      cursor: _lastAuditCursor(items, null),
+      hasMore: items.isNotEmpty,
+    );
+  }
+
+  Future<void> loadMore() {
+    final gen = _generation;
+    return runLoadMore<OTAudit, DateTime>(
+      readState: () => state,
+      writeState: (next) => state = next,
+      isActive: () => ref.mounted && gen == _generation,
+      merge: _mergeAudits,
+      fetchNext: (current) async {
+        final items = await ForumRepository.getInstance().adminGetAuditFloors(
+                current.cursor ?? startDate,
+                open,
+                Constant.POST_COUNT_PER_PAGE) ??
+            const <OTAudit>[];
+        return (
+          items: items,
+          nextCursor: _lastAuditCursor(items, current.cursor),
+          hasMore: items.isNotEmpty,
+        );
+      },
+    );
+  }
+
+  Future<void> refresh() async {
+    final fresh = await _fetchFirstPage(open, startDate);
+    if (!ref.mounted) return;
+    _generation++;
+    state = AsyncData(fresh);
+  }
+
+  /// Replaces [target] with its processed copy after an admin sensitivity mark.
+  void markProcessed(OTAudit target) {
+    final current = state.value;
+    if (current == null) return;
+    state = AsyncData(current.copyWith(
+      items: List<OTAudit>.unmodifiable([
+        for (final item in current.items)
+          if (item == target) item.processed() else item,
+      ]),
+    ));
+  }
+}
 
 /// A list page showing the reports for administrators.
-class BBSReportDetail extends StatefulWidget {
+class BBSReportDetail extends HookConsumerWidget {
   final Map<String, dynamic>? arguments;
 
   const BBSReportDetail({super.key, this.arguments});
 
   @override
-  BBSReportDetailState createState() => BBSReportDetailState();
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tabIndex = useState<int>(1);
 
-class BBSReportDetailState extends State<BBSReportDetail> {
-  final PagedListViewController<OTReport> _reportListViewController =
-      PagedListViewController();
-
-  int _tabIndex = 1;
-
-  /// Reload/load the (new) content and set the [_content] future.
-  Future<List<OTReport>?> _loadReportContent(int page) =>
-      ForumRepository.getInstance().adminGetReports(page * 10, 10);
-
-  @override
-  Widget build(BuildContext context) {
     return PlatformScaffold(
         material: (_, _) =>
             MaterialScaffoldData(resizeToAvoidBottomInset: false),
@@ -81,71 +199,66 @@ class BBSReportDetailState extends State<BBSReportDetail> {
         )),
         body: SafeArea(
             bottom: false,
-            child: StatefulBuilder(
-              // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
-              builder: (context, setState) => Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: CupertinoSlidingSegmentedControl<int>(
-                      onValueChanged: (int? value) {
-                        setState(() {
-                          _tabIndex = value!;
-                        });
-                      },
-                      groupValue: _tabIndex,
-                      children: ["Report", "Audit", "Audit (dealt)"]
-                          .map((t) => Text(t))
-                          .toList()
-                          .asMap(),
-                    ),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: CupertinoSlidingSegmentedControl<int>(
+                    onValueChanged: (int? value) {
+                      tabIndex.value = value!;
+                    },
+                    groupValue: tabIndex.value,
+                    children: ["Report", "Audit", "Audit (dealt)"]
+                        .map((t) => Text(t))
+                        .toList()
+                        .asMap(),
                   ),
-                  Expanded(
-                    child: LazyLoadIndexedStack(index: _tabIndex, children: [
-                      _buildReportPage(),
-                      const AuditList(true),
-                      const AuditList(false)
-                    ]),
-                  ),
-                ],
-              ),
+                ),
+                Expanded(
+                  child: LazyLoadIndexedStack(index: tabIndex.value, children: [
+                    _buildReportPage(context, ref),
+                    const AuditList(true),
+                    const AuditList(false)
+                  ]),
+                ),
+              ],
             )));
   }
 
-  Widget _buildReportPage() => RefreshIndicator(
-        edgeOffset: MediaQuery.of(context).padding.top,
-        color: Theme.of(context).colorScheme.secondary,
-        backgroundColor: DialogTheme.of(context).backgroundColor,
-        onRefresh: () async {
-          HapticFeedback.mediumImpact();
-          await _reportListViewController.notifyUpdate(
-              useInitialData: false, queueDataClear: false);
-        },
-        child: PagedListView<OTReport>(
-          startPage: 0,
-          pagedController: _reportListViewController,
-          withScrollbar: true,
-          scrollController: PrimaryScrollController.of(context),
-          dataReceiver: _loadReportContent,
-          builder: _getReportListItems,
-          loadingBuilder: (BuildContext context) => Container(
-            padding: const EdgeInsets.all(8),
-            child: Center(child: PlatformCircularProgressIndicator()),
-          ),
-          emptyBuilder: (context) => Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Text(S.of(context).no_data),
-            ),
-          ),
-          endBuilder: (context) => Center(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 16),
-              child: Text(S.of(context).end_reached),
-            ),
-          ),
+  Widget _buildReportPage(BuildContext context, WidgetRef ref) {
+    final reportsAsync = ref.watch(forumReportsProvider);
+    return PagedListViewV2<OTReport>(
+      asyncState: reportsAsync,
+      withScrollbar: true,
+      scrollController: PrimaryScrollController.of(context),
+      onLoadMore: () => ref.read(forumReportsProvider.notifier).loadMore(),
+      onRetryInitial: () => ref.invalidate(forumReportsProvider),
+      onRefresh: () async {
+        HapticFeedback.mediumImpact();
+        try {
+          await ref.read(forumReportsProvider.notifier).refresh();
+        } catch (e, st) {
+          if (context.mounted) {
+            Noticing.showErrorDialog(context, e, trace: st);
+          }
+        }
+      },
+      itemBuilder: (context, index, item) =>
+          _getReportListItems(context, ref, item),
+      emptyWidget: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Text(S.of(context).no_data),
         ),
-      );
+      ),
+      endWidget: Center(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Text(S.of(context).end_reached),
+        ),
+      ),
+    );
+  }
 
   Future<void> _banReporter(BuildContext context, OTReport e) async {
     final result = await showPlatformDialog<(int, String)?>(
@@ -171,8 +284,8 @@ class BBSReportDetailState extends State<BBSReportDetail> {
     }
   }
 
-  List<Widget> _buildReportContextMenu(
-          BuildContext pageContext, BuildContext menuContext, OTReport e) =>
+  List<Widget> _buildReportContextMenu(BuildContext pageContext,
+          BuildContext menuContext, WidgetRef ref, OTReport e) =>
       [
         PlatformContextMenuItem(
           menuContext: menuContext,
@@ -183,8 +296,7 @@ class BBSReportDetailState extends State<BBSReportDetail> {
             if (result != null && result < 300 && pageContext.mounted) {
               Noticing.showModalNotice(pageContext,
                   message: S.of(pageContext).operation_successful);
-              await _reportListViewController.notifyUpdate(
-                  useInitialData: false, queueDataClear: false);
+              await ref.read(forumReportsProvider.notifier).refresh();
             }
           },
         ),
@@ -196,8 +308,7 @@ class BBSReportDetailState extends State<BBSReportDetail> {
         ),
       ];
 
-  Widget _getReportListItems(BuildContext context,
-      ListProvider<OTReport> dataProvider, int index, OTReport e) {
+  Widget _getReportListItems(BuildContext context, WidgetRef ref, OTReport e) {
     void onLinkTap(String? url) {
       BrowserUtil.openUrl(url!, context);
     }
@@ -216,7 +327,7 @@ class BBSReportDetailState extends State<BBSReportDetail> {
         showPlatformModalSheet(
             context: context,
             builder: (BuildContext cxt) => PlatformContextMenu(
-                  actions: _buildReportContextMenu(context, cxt, e),
+                  actions: _buildReportContextMenu(context, cxt, ref, e),
                   cancelButton: CupertinoActionSheetAction(
                     child: Text(S.of(cxt).cancel),
                     onPressed: () => Navigator.of(cxt).pop(),
@@ -263,11 +374,10 @@ class BBSReportDetailState extends State<BBSReportDetail> {
                   onTap: () async {
                     int? result = await ForumRepository.getInstance()
                         .adminSetReportDealt(e.report_id!);
-                    if (result != null && result < 300 && mounted) {
+                    if (result != null && result < 300 && context.mounted) {
                       Noticing.showModalNotice(context,
                           message: S.of(context).operation_successful);
-                      await _reportListViewController.notifyUpdate(
-                          useInitialData: false, queueDataClear: false);
+                      await ref.read(forumReportsProvider.notifier).refresh();
                     }
                   },
                 ),
@@ -279,11 +389,13 @@ class BBSReportDetailState extends State<BBSReportDetail> {
               try {
                 final OTHole? post = await ForumRepository.getInstance()
                     .loadHoleById(e.hole_id!);
-                if (!mounted) return;
+                if (!context.mounted) return;
                 smartNavigatorPush(context, "/bbs/postDetail",
                     arguments: {"post": post!, "locate": e.floor});
               } catch (error, st) {
-                Noticing.showErrorDialog(context, error, trace: st);
+                if (context.mounted) {
+                  Noticing.showErrorDialog(context, error, trace: st);
+                }
               } finally {
                 progressDialog.dismiss(showAnim: false);
               }
@@ -293,57 +405,29 @@ class BBSReportDetailState extends State<BBSReportDetail> {
   }
 }
 
-class AuditList extends StatefulWidget {
+class AuditList extends HookConsumerWidget {
   final bool open;
 
   const AuditList(this.open, {super.key});
 
-  @override
-  AuditListState createState() => AuditListState();
-}
-
-class AuditListState extends State<AuditList> {
-  final PagedListViewController<OTAudit> _auditListViewController =
-      PagedListViewController();
-  final ScrollController _auditScrollController = ScrollController();
-  final TimeBasedLoadAdaptLayer<OTAudit> auditAdaptLayer =
-      TimeBasedLoadAdaptLayer(Constant.POST_COUNT_PER_PAGE, 0);
-  DateTime _startDateTime = DateTime.now();
-
-  Future<void> _selectDate(BuildContext context) async {
+  Future<void> _selectDate(
+      BuildContext context, ValueNotifier<DateTime> startDateTime) async {
     final DateTime? picked = await showDatePicker(
       context: context,
-      initialDate: _startDateTime,
+      initialDate: startDateTime.value,
       firstDate: DateTime(2000),
       lastDate: DateTime.now(),
     );
-    if (picked != null && picked != _startDateTime) {
-      setState(() {
-        _startDateTime = picked.copyWith(hour: 23, minute: 59, second: 59);
-      });
-      await _auditListViewController.notifyUpdate(
-          useInitialData: false, queueDataClear: false);
+    if (picked != null) {
+      final normalized = _endOfDay(picked);
+      if (normalized != startDateTime.value) {
+        startDateTime.value = normalized;
+      }
     }
   }
 
-  Future<List<OTAudit>?> _loadAuditContent(
-      int page, bool open, DateTime startDate) async {
-    List<OTAudit>? loadedAuditFloors = await auditAdaptLayer
-        .generateReceiver(_auditListViewController, (lastElement) async {
-      DateTime time = startDate;
-      if (lastElement != null) {
-        time = DateTime.parse(lastElement.time_created!);
-      }
-      return ForumRepository.getInstance()
-          .adminGetAuditFloors(time, open, Constant.POST_COUNT_PER_PAGE);
-    }).call(page);
-    // If not more posts, notify ListView that we reached the end.
-    if (loadedAuditFloors?.isEmpty ?? false) return [];
-    return loadedAuditFloors;
-  }
-
-  List<Widget> _buildAuditContextMenu(
-          BuildContext pageContext, BuildContext menuContext, OTAudit e) =>
+  List<Widget> _buildAuditContextMenu(BuildContext pageContext,
+          BuildContext menuContext, OTAudit e, VoidCallback onProcessed) =>
       [
         PlatformContextMenuItem(
           menuContext: menuContext,
@@ -351,10 +435,10 @@ class AuditListState extends State<AuditList> {
           onPressed: () async {
             int? result = await ForumRepository.getInstance()
                 .adminSetAuditFloor(e.id, true);
-            if (result != null && result < 300 && mounted) {
+            if (result != null && result < 300 && pageContext.mounted) {
               Noticing.showModalNotice(pageContext,
                   message: S.of(pageContext).operation_successful);
-              _auditListViewController.replaceDatumWith(e, e.processed());
+              onProcessed();
             }
           },
         ),
@@ -364,10 +448,10 @@ class AuditListState extends State<AuditList> {
           onPressed: () async {
             int? result = await ForumRepository.getInstance()
                 .adminSetAuditFloor(e.id, false);
-            if (result != null && result < 300 && mounted) {
+            if (result != null && result < 300 && pageContext.mounted) {
               Noticing.showModalNotice(pageContext,
                   message: S.of(pageContext).operation_successful);
-              _auditListViewController.replaceDatumWith(e, e.processed());
+              onProcessed();
             }
           },
         )
@@ -408,8 +492,8 @@ class AuditListState extends State<AuditList> {
     return '<audit>$detail</audit>\n$content';
   }
 
-  Widget _getAuditFloorsListItems(BuildContext context,
-      ListProvider<OTAudit> dataProvider, int index, OTAudit e) {
+  Widget _getAuditFloorsListItems(
+      BuildContext context, OTAudit e, VoidCallback onProcessed) {
     void onLinkTap(String? url) {
       BrowserUtil.openUrl(url!, context);
     }
@@ -428,7 +512,7 @@ class AuditListState extends State<AuditList> {
         showPlatformModalSheet(
             context: context,
             builder: (BuildContext cxt) => PlatformContextMenu(
-                  actions: _buildAuditContextMenu(context, cxt, e),
+                  actions: _buildAuditContextMenu(context, cxt, e, onProcessed),
                   cancelButton: CupertinoActionSheetAction(
                     child: Text(S.of(cxt).cancel),
                     onPressed: () => Navigator.of(cxt).pop(),
@@ -488,11 +572,13 @@ class AuditListState extends State<AuditList> {
                       .loadHoleById(e.hole_id);
                   final OTFloor? floor = await ForumRepository.getInstance()
                       .loadFloorById(e.id);
-                  if (!mounted) return;
+                  if (!context.mounted) return;
                   smartNavigatorPush(context, "/bbs/postDetail",
                       arguments: {"post": post!, "locate": floor!});
                 } catch (error, st) {
-                  Noticing.showErrorDialog(context, error, trace: st);
+                  if (context.mounted) {
+                    Noticing.showErrorDialog(context, error, trace: st);
+                  }
                 } finally {
                   progressDialog.dismiss(showAnim: false);
                 }
@@ -500,50 +586,55 @@ class AuditListState extends State<AuditList> {
     );
   }
 
-  Widget _getDatePicker(BuildContext context) {
+  Widget _getDatePicker(
+      BuildContext context, ValueNotifier<DateTime> startDateTime) {
     return Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
       PlatformElevatedButton(
-          onPressed: () => _selectDate(context),
+          onPressed: () => _selectDate(context, startDateTime),
           child: const Text("Select Date")),
-      Text(DateFormat('yyyy-MM-dd').format(_startDateTime))
+      Text(DateFormat('yyyy-MM-dd').format(startDateTime.value))
     ]);
   }
 
   @override
-  Widget build(BuildContext context) {
-    return RefreshIndicator(
-      edgeOffset: MediaQuery.of(context).padding.top,
-      color: Theme.of(context).colorScheme.secondary,
-      backgroundColor: DialogTheme.of(context).backgroundColor,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final startDateTime = useState<DateTime>(_endOfDay(DateTime.now()));
+    final scrollController = useScrollController();
+    final provider = forumAuditsProvider(open, startDateTime.value);
+    final auditsAsync = ref.watch(provider);
+
+    return PagedListViewV2<OTAudit>(
+      asyncState: auditsAsync,
+      withScrollbar: true,
+      scrollController: scrollController,
+      header: _getDatePicker(context, startDateTime),
+      onLoadMore: () => ref.read(provider.notifier).loadMore(),
+      onRetryInitial: () => ref.invalidate(provider),
       onRefresh: () async {
         HapticFeedback.mediumImpact();
-        await _auditListViewController.notifyUpdate(
-            useInitialData: false, queueDataClear: false);
+        try {
+          await ref.read(provider.notifier).refresh();
+        } catch (e, st) {
+          if (context.mounted) {
+            Noticing.showErrorDialog(context, e, trace: st);
+          }
+        }
       },
-      child: PagedListView<OTAudit>(
-        startPage: 0,
-        pagedController: _auditListViewController,
-        withScrollbar: true,
-        scrollController: _auditScrollController,
-        dataReceiver: (page) =>
-            _loadAuditContent(page, widget.open, _startDateTime),
-        builder: _getAuditFloorsListItems,
-        headBuilder: _getDatePicker,
-        loadingBuilder: (BuildContext context) => Container(
-          padding: const EdgeInsets.all(8),
-          child: Center(child: PlatformCircularProgressIndicator()),
+      itemBuilder: (context, _, audit) => _getAuditFloorsListItems(
+        context,
+        audit,
+        () => ref.read(provider.notifier).markProcessed(audit),
+      ),
+      emptyWidget: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Text(S.of(context).no_data),
         ),
-        emptyBuilder: (context) => Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            child: Text(S.of(context).no_data),
-          ),
-        ),
-        endBuilder: (context) => Center(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Text(S.of(context).end_reached),
-          ),
+      ),
+      endWidget: Center(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Text(S.of(context).end_reached),
         ),
       ),
     );

@@ -41,7 +41,6 @@ import 'package:dan_xi/widget/libraries/chip_widgets.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/linkify_x.dart';
 import 'package:dan_xi/widget/libraries/material_x.dart';
-import 'package:dan_xi/widget/libraries/paged_listview.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_linkify/flutter_linkify.dart';
@@ -209,9 +208,8 @@ class OTHoleWidget extends StatelessWidget {
                                       arguments: {"tagFilters": [tagName]},
                                       forcePushOnMainNavigator: true);
                                 },
-                                context
-                                    .read<SettingsProvider>()
-                                    .useAccessibilityColoring)),
+                                context.select<SettingsProvider, bool>(
+                                    (s) => s.useAccessibilityColoring))),
                           Expanded(
                             flex: chips.length.clamp(1, 4),
                             child: Wrap(
@@ -357,6 +355,7 @@ class OTFloorWidget extends StatelessWidget {
   final void Function()? onLongPress;
   final ImageTapCallback? onTapImage;
   final String? searchKeyWord;
+  final void Function(OTFloor updated)? onFloorUpdated;
 
   const OTFloorWidget({
     super.key,
@@ -373,6 +372,7 @@ class OTFloorWidget extends StatelessWidget {
     required this.hasBackgroundImage,
     this.onTapImage,
     this.searchKeyWord,
+    this.onFloorUpdated,
   }) : showBottomBar = showBottomBar ?? showToolBars;
 
   @override
@@ -474,7 +474,11 @@ class OTFloorWidget extends StatelessWidget {
                   ),
                   if (showToolBars && !floor.deleted!)
                     OTFloorToolBar(
-                        floor: floor, index: index, onClickMore: onLongPress)
+                      floor: floor,
+                      index: index,
+                      onClickMore: onLongPress,
+                      onFloorUpdated: onFloorUpdated,
+                    )
                 ],
               ),
             ),
@@ -551,7 +555,9 @@ class OTFloorWidget extends StatelessWidget {
                 smartNavigatorPush(context, '/bbs/discussions',
                     arguments: {"tagFilters": [tagName]},
                     forcePushOnMainNavigator: true);
-              }, SettingsProvider.getInstance().useAccessibilityColoring)),
+              },
+                  context.select<SettingsProvider, bool>(
+                      (s) => s.useAccessibilityColoring))),
           card,
         ],
       );
@@ -650,11 +656,6 @@ class OTFloorMentionWidget extends StatelessWidget {
   static Future<bool?> showFloorDetail(BuildContext context, OTFloor floor,
       [String? extraTips]) {
     final scope = FloorHighlightScope.of(context);
-    final pagedListViewController = context
-        .findAncestorWidgetOfExactType<PagedListView<OTFloor>>()
-        ?.pagedController;
-    final inThatFloorPage = pagedListViewController != null &&
-        pagedListViewController.indexOf(floor) != -1;
 
     return showPlatformModalSheet<bool?>(
         context: context,
@@ -690,26 +691,11 @@ class OTFloorMentionWidget extends StatelessWidget {
                     if (floor.valid)
                       TextButton(
                         onPressed: () async {
-                          // Note how this code use [cxt] for some context but [context] for others.
-                          // This is to prevent looking up deactivated context after [pop].
+                          // Pop this modal using [cxt] before locating or navigating.
                           Navigator.pop(cxt);
-                          // If this floor is directly in the hole
-                          if (inThatFloorPage) {
-                            // Scroll to the corresponding post, then highlight
-                            pagedListViewController.scheduleLoadedCallback(
-                                () async {
-                              await pagedListViewController
-                                  .scrollToItem(floor);
-                              if (floor.floor_id != null) {
-                                scope?.onHighlight(floor.floor_id!);
-                              }
-                            }, rebuild: true);
-                          } else if (scope?.onLocate != null) {
-                            // Fallback: use scope to scroll + highlight
-                            // (e.g. from inside a modal that can't find PagedListView)
+                          if (scope?.onLocate != null) {
                             await scope!.onLocate!(floor);
                           } else {
-                            // If this floor is in another hole
                             await jumpToFloorInNewPage(context, floor);
                           }
                         },
@@ -850,8 +836,17 @@ class OTFloorToolBar extends StatefulWidget {
   // The callback when modify or delete is invoked
   final Function()? onClickMore;
 
-  const OTFloorToolBar(
-      {super.key, required this.floor, required this.index, this.onClickMore});
+  /// Optional callback invoked with the server-updated [OTFloor] after a
+  /// like/dislike action succeeds so parent state stays the single source of truth.
+  final void Function(OTFloor updated)? onFloorUpdated;
+
+  const OTFloorToolBar({
+    super.key,
+    required this.floor,
+    required this.index,
+    this.onClickMore,
+    this.onFloorUpdated,
+  });
 
   @override
   OTFloorToolBarState createState() => OTFloorToolBarState();
@@ -874,26 +869,45 @@ class OTFloorToolBarState extends State<OTFloorToolBar> {
     floor = widget.floor;
   }
 
+  Future<void> _submitReaction({required bool isLike}) async {
+    HapticFeedbackUtil.light();
+    final previous = floor;
+    final nextLiked = isLike ? !(previous.liked ?? false) : false;
+    final nextDisliked = isLike ? false : !(previous.disliked ?? false);
+    final likeFlag = isLike ? (nextLiked ? 1 : 0) : (nextDisliked ? -1 : 0);
+
+    // Use an immutable copy for optimistic feedback instead of mutating [floor]
+    // in place, keeping parent PagedState clean and rollback-safe.
+    setState(() {
+      floor = previous.copyWith(liked: nextLiked, disliked: nextDisliked);
+    });
+    try {
+      final updated = await ForumRepository.getInstance()
+          .likeFloor(previous.floor_id!, likeFlag);
+      if (updated == null) return;
+      widget.onFloorUpdated?.call(updated);
+      if (mounted) {
+        setState(() {
+          floor = updated;
+        });
+      }
+    } catch (e, st) {
+      if (mounted) {
+        setState(() {
+          floor = previous;
+        });
+        Noticing.showErrorDialog(context, e, trace: st);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
         OTFloorWidgetBottomBarButton(
           text: "${floor.like}",
-          onTap: () async {
-            HapticFeedbackUtil.light();
-            try {
-              floor.liked ??= false;
-              setState(() {
-                floor.liked = !floor.liked!;
-              });
-              floor = (await ForumRepository.getInstance()
-                  .likeFloor(floor.floor_id!, (floor.liked ?? false) ? 1 : 0))!;
-              setState(() {});
-            } catch (e, st) {
-              Noticing.showErrorDialog(context, e, trace: st);
-            }
-          },
+          onTap: () => _submitReaction(isLike: true),
           icon: Icon(
             (floor.liked ?? false)
                 ? CupertinoIcons.hand_thumbsup_fill
@@ -905,20 +919,7 @@ class OTFloorToolBarState extends State<OTFloorToolBar> {
         const SizedBox(width: 5),
         OTFloorWidgetBottomBarButton(
           text: "${floor.dislike}",
-          onTap: () async {
-            HapticFeedbackUtil.light();
-            try {
-              floor.disliked ??= false;
-              setState(() {
-                floor.disliked = !floor.disliked!;
-              });
-              floor = (await ForumRepository.getInstance().likeFloor(
-                  floor.floor_id!, (floor.disliked ?? false) ? -1 : 0))!;
-              setState(() {});
-            } catch (e, st) {
-              Noticing.showErrorDialog(context, e, trace: st);
-            }
-          },
+          onTap: () => _submitReaction(isLike: false),
           icon: Icon(
             (floor.disliked ?? false)
                 ? CupertinoIcons.hand_thumbsdown_fill
@@ -1078,9 +1079,9 @@ class OTMessageItemState extends State<OTMessageItem> {
 enum OTMentionType { FLOOR, HOLE }
 
 /// Provides callbacks for scrolling to and highlighting a floor.
-/// Place this above the [PagedListView] in the widget tree.
-/// Also wrap modal content with this so nested [showFloorDetail] calls
-/// can scroll + highlight even without direct [PagedListView] access.
+/// Place this above the floor list in the widget tree and propagate it into
+/// modal sheets so nested [OTFloorMentionWidget.showFloorDetail] calls can
+/// locate and highlight floors directly.
 class FloorHighlightScope extends InheritedWidget {
   final void Function(int floorId) onHighlight;
   final Future<void> Function(OTFloor floor)? onLocate;

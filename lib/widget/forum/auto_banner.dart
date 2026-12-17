@@ -33,12 +33,14 @@ class AutoBanner extends StatefulWidget {
   final Duration refreshDuration;
   final void Function(bool)? onExpand;
   final int maxDisplay;
+  final int revision;
 
   const AutoBanner(
       {super.key,
       required this.refreshDuration,
       this.onExpand,
-      this.maxDisplay = 5});
+      this.maxDisplay = 5,
+      this.revision = 0});
 
   @override
   State<AutoBanner> createState() => AutoBannerState();
@@ -61,6 +63,16 @@ class AutoBannerState extends State<AutoBanner> {
     super.initState();
     onExpand = widget.onExpand;
     _maxDisplay = widget.maxDisplay;
+  }
+
+  @override
+  void didUpdateWidget(covariant AutoBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    onExpand = widget.onExpand;
+    _maxDisplay = widget.maxDisplay;
+    if (oldWidget.revision != widget.revision) {
+      updateBannerList();
+    }
   }
 
   bool updateBannerList() {

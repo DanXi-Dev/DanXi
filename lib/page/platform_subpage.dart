@@ -40,7 +40,7 @@ abstract class PlatformSubpage<T> extends StatefulWidget {
 
   Create<List<AppBarButtonItem>> get trailing => (_) => [];
 
-  void onDoubleTapOnTab() {}
+  void onDoubleTapOnTab(BuildContext parentContext) {}
 
   void onFirstShownAsHomepage(BuildContext parentContext) {}
 

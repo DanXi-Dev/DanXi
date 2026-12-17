@@ -46,19 +46,23 @@ import 'package:dan_xi/widget/forum/post_filter_bar.dart';
 import 'package:dan_xi/widget/forum/post_render.dart';
 import 'package:dan_xi/widget/forum/render/base_render.dart';
 import 'package:dan_xi/widget/forum/render/render_impl.dart';
-import 'package:dan_xi/widget/libraries/future_widget.dart';
-import 'package:dan_xi/widget/libraries/paged_listview.dart';
+import 'package:dan_xi/widget/libraries/paged_list_view_v2.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:dan_xi/widget/libraries/top_controller.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:linkify/linkify.dart';
-import 'package:provider/provider.dart';
+import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
+
+part 'hole_detail.g.dart';
 
 /// This function preprocesses content downloaded from FDUHOLE so that
 /// (1) HTML href is added to raw links
@@ -86,6 +90,355 @@ String preprocessContentForDisplay(String content) {
   return result;
 }
 
+/// Identifies which floor stream [BBSPostDetail] displays and serves as the
+/// value-comparable family key for [holeFloorsProvider].
+sealed class HoleDetailMode {
+  const HoleDetailMode();
+}
+
+class NormalHoleMode extends HoleDetailMode {
+  final int holeId;
+
+  const NormalHoleMode(this.holeId);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NormalHoleMode && other.holeId == holeId;
+
+  @override
+  int get hashCode => Object.hash(NormalHoleMode, holeId);
+}
+
+class SearchFloorMode extends HoleDetailMode {
+  final String keyword;
+  final (DateTime? start, DateTime? end) dateRange;
+  final bool accurate;
+
+  const SearchFloorMode(this.keyword, this.dateRange, this.accurate);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchFloorMode &&
+          other.keyword == keyword &&
+          other.dateRange == dateRange &&
+          other.accurate == accurate;
+
+  @override
+  int get hashCode => Object.hash(SearchFloorMode, keyword, dateRange, accurate);
+}
+
+class MyRepliesMode extends HoleDetailMode {
+  const MyRepliesMode();
+
+  @override
+  bool operator ==(Object other) => other is MyRepliesMode;
+
+  @override
+  int get hashCode => (MyRepliesMode).hashCode;
+}
+
+class ViewHistoryMode extends HoleDetailMode {
+  const ViewHistoryMode();
+
+  @override
+  bool operator ==(Object other) => other is ViewHistoryMode;
+
+  @override
+  int get hashCode => (ViewHistoryMode).hashCode;
+}
+
+class PunishmentHistoryMode extends HoleDetailMode {
+  const PunishmentHistoryMode();
+
+  @override
+  bool operator ==(Object other) => other is PunishmentHistoryMode;
+
+  @override
+  int get hashCode => (PunishmentHistoryMode).hashCode;
+}
+
+typedef _ParsedDetailArgs = ({
+  HoleDetailMode mode,
+  OTHole? initialHole,
+  bool scrollToEnd,
+  OTFloor? locateFloor,
+});
+
+_ParsedDetailArgs _parseDetailArguments(Map<String, dynamic>? arguments) {
+  final HoleDetailMode mode;
+  OTHole? initialHole;
+  if (arguments != null && arguments.containsKey('post')) {
+    final hole = arguments['post'] as OTHole;
+    initialHole = hole;
+    mode = NormalHoleMode(hole.hole_id!);
+  } else if (arguments != null && arguments.containsKey('searchKeyword')) {
+    mode = SearchFloorMode(
+      arguments['searchKeyword'] as String,
+      arguments['searchDateRange'] as (DateTime? start, DateTime? end),
+      arguments['searchAccurate'] as bool,
+    );
+  } else if (arguments?['punishmentHistory'] == true) {
+    mode = const PunishmentHistoryMode();
+  } else if (arguments?['myReplies'] == true) {
+    mode = const MyRepliesMode();
+  } else if (arguments?['viewHistory'] == true) {
+    mode = const ViewHistoryMode();
+  } else {
+    throw ArgumentError('Unsupported BBSPostDetail arguments: $arguments');
+  }
+
+  return (
+    mode: mode,
+    initialHole: initialHole,
+    scrollToEnd: arguments?['scroll_to_end'] == true,
+    locateFloor: arguments?['locate'] as OTFloor?,
+  );
+}
+
+/// Fetches one page of floors for [mode] starting at [offset], using
+/// [viewHistorySnapshot] when paging through [ViewHistoryMode].
+///
+/// Extracted so both [HoleFloors] pagination and the image viewer's cross-page
+/// loader share the same offset semantics across all five detail modes.
+Future<PagedSlice<OTFloor, int>> _fetchHoleDetailSlice(
+  HoleDetailMode mode, {
+  required int offset,
+  List<int>? viewHistorySnapshot,
+}) async {
+  final repo = ForumRepository.getInstance();
+  switch (mode) {
+    case NormalHoleMode() || SearchFloorMode() || MyRepliesMode():
+      final list = switch (mode) {
+            NormalHoleMode(:final holeId) =>
+              await repo.loadFloorsByHoleId(holeId, offset: offset),
+            SearchFloorMode(
+              :final keyword,
+              :final dateRange,
+              :final accurate,
+            ) =>
+              await repo.loadSearchResults(
+                keyword,
+                startFloor: offset,
+                dateRange: dateRange,
+                accurate: accurate,
+              ),
+            MyRepliesMode() => await repo.loadUserFloors(startFloor: offset),
+            _ => null,
+          } ??
+          const <OTFloor>[];
+      return (
+        items: list,
+        nextCursor: offset + list.length,
+        // NormalHoleMode returns a full page until the final partial/empty page.
+        hasMore: mode is NormalHoleMode
+            ? list.length >= Constant.POST_COUNT_PER_PAGE
+            : list.isNotEmpty,
+      );
+    case ViewHistoryMode():
+      final ids =
+          viewHistorySnapshot ?? SettingsProvider.getInstance().viewHistory;
+      final sliceIds =
+          ids.skip(offset).take(Constant.POST_COUNT_PER_PAGE).toList();
+      if (sliceIds.isEmpty) {
+        return (
+          items: const <OTFloor>[],
+          nextCursor: offset,
+          hasMore: false,
+        );
+      }
+      final holes = await repo.loadHolesById(sliceIds) ?? const <OTHole>[];
+      final floors = holes
+          .map((hole) => hole.floors?.first_floor)
+          .nonNulls
+          .toList();
+      final nextOffset = offset + sliceIds.length;
+      return (
+        items: floors,
+        nextCursor: nextOffset,
+        hasMore: nextOffset < ids.length,
+      );
+    case PunishmentHistoryMode():
+      if (offset > 0) {
+        return (
+          items: const <OTFloor>[],
+          nextCursor: offset,
+          hasMore: false,
+        );
+      }
+      final list = (await repo.getPunishmentHistory())
+              ?.map((e) => e.floor)
+              .nonNulls
+              .toList() ??
+          const <OTFloor>[];
+      return (
+        items: list,
+        nextCursor: list.length,
+        hasMore: false,
+      );
+  }
+}
+
+List<OTFloor> _mergeFloors(List<OTFloor> existing, List<OTFloor> incoming) {
+  final seen = <int?>{for (final f in existing) f.floor_id};
+  return List<OTFloor>.unmodifiable([
+    ...existing,
+    for (final f in incoming)
+      if (f.floor_id == null || seen.add(f.floor_id)) f,
+  ]);
+}
+
+/// Holds server-refreshed metadata for [holeId], starting as `null` until a
+/// reload or optimistic mutation occurs so widgets can fall back to the
+/// route-supplied [OTHole] without writing to this provider during `build`.
+@riverpod
+class HoleMeta extends _$HoleMeta {
+  @override
+  OTHole? build(int holeId) => null;
+
+  // OTHole.== compares only hole_id, so copyWith mutations would be swallowed
+  // without identity comparison.
+  @override
+  bool updateShouldNotify(OTHole? previous, OTHole? next) =>
+      !identical(previous, next);
+
+  /// Updates the current [OTHole] via [update], falling back to the
+  /// route-supplied [fallback] when [state] is still `null`.
+  void patch(OTHole fallback, OTHole Function(OTHole current) update) {
+    state = update(state ?? fallback);
+  }
+
+  Future<void> reload() async {
+    try {
+      final fresh = await ForumRepository.getInstance().loadHoleById(holeId);
+      if (ref.mounted && fresh != null) {
+        state = fresh;
+      }
+    } catch (_) {
+      // Keep the last known metadata on background reload failures.
+    }
+  }
+}
+
+@Riverpod(retry: forumNoRetry)
+class HoleFloors extends _$HoleFloors {
+  int _generation = 0;
+  Future<List<OTFloor>>? _inFlightLoadAll;
+  List<int>? _viewHistorySnapshot;
+
+  List<int>? get viewHistorySnapshot => _viewHistorySnapshot;
+
+  @override
+  Future<PagedState<OTFloor, int>> build(
+    HoleDetailMode mode,
+    Object routeToken,
+  ) =>
+      _loadFirstPage();
+
+  Future<PagedState<OTFloor, int>> _loadFirstPage() async {
+    if (mode is ViewHistoryMode) {
+      _viewHistorySnapshot = List<int>.of(SettingsProvider.getInstance().viewHistory);
+    }
+    final slice = await _fetchHoleDetailSlice(
+      mode,
+      offset: 0,
+      viewHistorySnapshot: _viewHistorySnapshot,
+    );
+    return PagedState<OTFloor, int>(
+      items: List<OTFloor>.unmodifiable(slice.items),
+      cursor: slice.nextCursor,
+      hasMore: slice.hasMore,
+    );
+  }
+
+  Future<void> loadMore() {
+    final gen = _generation;
+    return runLoadMore<OTFloor, int>(
+      readState: () => state,
+      writeState: (next) => state = next,
+      isActive: () => ref.mounted && gen == _generation,
+      merge: _mergeFloors,
+      fetchNext: (current) => _fetchHoleDetailSlice(
+        mode,
+        offset: current.cursor ?? current.items.length,
+        viewHistorySnapshot: _viewHistorySnapshot,
+      ),
+    );
+  }
+
+  Future<List<OTFloor>> ensureAllLoaded({bool forceRefresh = false}) async {
+    final currentMode = mode;
+    if (currentMode is! NormalHoleMode) {
+      return state.value?.items ?? const <OTFloor>[];
+    }
+    // Wait for the initial build() fetch to settle first so it cannot overwrite
+    // the full-floor state written below if the full fetch finishes faster.
+    if (state.isLoading) {
+      await future.then<void>((_) {}, onError: (_, _) {});
+      if (!ref.mounted) return const <OTFloor>[];
+    }
+    final current = state.value;
+    if (!forceRefresh && current != null && !current.hasMore) {
+      return current.items;
+    }
+    if (forceRefresh || _inFlightLoadAll == null) {
+      final req = _fetchAllFloors(currentMode.holeId);
+      _inFlightLoadAll = req;
+      unawaited(req.whenComplete(() {
+        if (identical(_inFlightLoadAll, req)) _inFlightLoadAll = null;
+      }));
+    }
+    return _inFlightLoadAll!;
+  }
+
+  Future<List<OTFloor>> _fetchAllFloors(int holeId) async {
+    final gen = ++_generation;
+    final allFloors = await ForumRepository.getInstance()
+        .loadFloorsByHoleId(holeId, offset: 0, size: 0);
+    if (allFloors == null) {
+      throw Exception("Failed to fetch all floors");
+    }
+    final unmodifiable = List<OTFloor>.unmodifiable(allFloors);
+    if (ref.mounted && gen == _generation) {
+      state = AsyncData(PagedState<OTFloor, int>(
+        items: unmodifiable,
+        cursor: unmodifiable.length,
+        hasMore: false,
+      ));
+    }
+    return unmodifiable;
+  }
+
+  void replaceFloor(OTFloor updated) {
+    final current = state.value;
+    if (current == null) return;
+    final idx =
+        current.items.indexWhere((f) => f.floor_id == updated.floor_id);
+    if (idx < 0) return;
+    final nextItems = List<OTFloor>.of(current.items);
+    nextItems[idx] = updated;
+    state = AsyncData(current.copyWith(
+      items: List<OTFloor>.unmodifiable(nextItems),
+    ));
+  }
+
+  Future<void> refresh() async {
+    _inFlightLoadAll = null;
+    final fresh = await _loadFirstPage();
+    if (!ref.mounted) return;
+    _generation++;
+    state = AsyncData(fresh);
+  }
+
+  Future<OTFloor?> resolveFloor(int floorNumber) async {
+    final allFloors = await ensureAllLoaded();
+    // Try matching by floor_id first, then by index (1-based floor number)
+    return allFloors.firstWhereOrNull((f) => f.floor_id == floorNumber) ??
+        (floorNumber >= 1 ? allFloors.elementAtOrNull(floorNumber - 1) : null);
+  }
+}
+
 /// A list page showing the content of a bbs post.
 ///
 /// Arguments:
@@ -100,80 +453,14 @@ String preprocessContentForDisplay(String content) {
 /// the post as soon as the page shows. This implies that [post] should be a [OTHole].
 /// If [scroll_to_end] is true, *all* the floors should be prefetched beforehand.
 ///
-/// * See [hasPrefetchedAllData] below.
-class BBSPostDetail extends StatefulWidget {
+/// - See [HoleFloors.ensureAllLoaded] above.
+class BBSPostDetail extends HookConsumerWidget {
   final Map<String, dynamic>? arguments;
 
   const BBSPostDetail({super.key, this.arguments});
 
-  @override
-  BBSPostDetailState createState() => BBSPostDetailState();
-}
-
-class BBSPostDetailState extends State<BBSPostDetail> {
-  /// Unrelated to the state.
-  /// These fields should only be initialized once when created.
-  late RenderModel _renderModel;
-  FileImage? _backgroundImage;
-
-  /// Fields related to the display states.
-  bool _multiSelectMode = false;
-  bool _allDataLoaded = false;
-  final List<OTFloor> _selectedFloors = [];
-  bool shouldScrollToEnd = false;
-  OTFloor? locateFloor;
-  bool _isOpeningSummary = false;
-  int? _highlightFloorId;
-  Timer? _highlightTimer;
-  Future<List<OTFloor>>? _loadAllContentFuture;
-  bool _filterShown = false;
-  PostFilterQuery _filterQuery = const PostFilterQuery.empty();
-
-  final PagedListViewController<OTFloor> _listViewController =
-      PagedListViewController<OTFloor>();
-
-  /// Reload/load the (new) content and set the [_content] future.
-  Future<List<OTFloor>?> _loadContent(int page) async {
-    Future<List<OTFloor>?> loadPunishmentHistory(int page) async {
-      if (page == 0) {
-        return (await ForumRepository.getInstance().getPunishmentHistory())
-            ?.map((e) => e.floor!)
-            .toList();
-      } else {
-        // notify the list view that there is no more data - the first page is the last page.
-        return [];
-      }
-    }
-
-    final results = switch (_renderModel) {
-      Normal(hole: var hole) => await ForumRepository.getInstance()
-          .loadFloors(hole, offset: page * Constant.POST_COUNT_PER_PAGE),
-      Search(keyword: var searchKeyword, :final dateRange, :final accurate) =>
-        await ForumRepository.getInstance().loadSearchResults(searchKeyword,
-            startFloor: _listViewController.length(),
-            dateRange: dateRange,
-            accurate: accurate),
-      MyReplies() => (await ForumRepository.getInstance()
-              .loadUserFloors(startFloor: _listViewController.length()))
-          // Filter manually hidden floors
-          .filter((element) => !SettingsProvider.getInstance()
-              .hiddenMyReplies
-              .contains(element.floor_id)),
-      ViewHistory() => (await ForumRepository.getInstance().loadHolesById(
-                  SettingsProvider.getInstance()
-                      .viewHistory
-                      .skip(_listViewController.length())) ??
-              [])
-          .map((hole) => hole.floors!.first_floor!)
-          .toList(),
-      PunishmentHistory() => await loadPunishmentHistory(page),
-    };
-
-    return results;
-  }
-
   /// Build the text form of a floor for sharing.
-  String _renderFloorAsText(OTFloor floor, int index) {
+  String _renderFloorAsText(BuildContext context, OTFloor floor, int index) {
     StringBuffer shareText = StringBuffer();
     String postTime = DateFormat("yyyy/MM/dd HH:mm")
         .format(DateTime.tryParse(floor.time_created!)!.toLocal());
@@ -188,31 +475,36 @@ class BBSPostDetailState extends State<BBSPostDetail> {
     return shareText.toString();
   }
 
-  Future<bool> _shareFloorAsText(OTFloor floor, int index) async {
+  Future<bool> _shareFloorAsText(
+      BuildContext context, OTFloor floor, int index) async {
     try {
       await Clipboard.setData(
-          ClipboardData(text: _renderFloorAsText(floor, index)));
+          ClipboardData(text: _renderFloorAsText(context, floor, index)));
     } catch (e) {
       return false;
     }
     return true;
   }
 
-  Future<bool> _shareHoleAsText() async {
+  Future<bool> _shareHoleAsText(
+    BuildContext context,
+    OTHole hole,
+    Future<List<OTFloor>> Function() loadAllFloors,
+  ) async {
     // load the whole post
     ProgressFuture dialog = showProgressDialog(
         loadingText: S.of(context).loading, context: context);
     List<OTFloor> allFloors;
     try {
-      allFloors = await _loadAllContent();
+      allFloors = await loadAllFloors();
     } catch (error, st) {
-      if (mounted) Noticing.showErrorDialog(context, error, trace: st);
+      if (context.mounted) Noticing.showErrorDialog(context, error, trace: st);
       return false;
     } finally {
       dialog.dismiss(showAnim: false);
     }
 
-    if (!mounted) return false;
+    if (!context.mounted) return false;
     final List<int> selectedFloors = [];
     final result = await showPlatformModalSheet<List<int>>(
         context: context,
@@ -246,7 +538,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                               isInMention: true,
                               showToolBars: false,
                               showBottomBar: true,
-                              parentHole: (_renderModel as Normal).hole,
+                              parentHole: hole,
                               onTap: () {
                                 setState(() {
                                   if (selectedFloors.contains(index)) {
@@ -323,12 +615,13 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             );
           });
         });
-    if (result == null || !mounted) return false;
+    if (result == null || !context.mounted) return false;
 
     // build share text
     StringBuffer shareText = StringBuffer();
     result.forEachIndexed((index, floorIndex) {
-      shareText.write(_renderFloorAsText(allFloors[floorIndex], floorIndex));
+      shareText.write(
+          _renderFloorAsText(context, allFloors[floorIndex], floorIndex));
       if (index != result.length - 1) {
         shareText.writeln();
         shareText.writeln();
@@ -343,158 +636,402 @@ class BBSPostDetailState extends State<BBSPostDetail> {
   }
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.arguments!.containsKey('post')) {
-      OTHole hole = widget.arguments!['post'];
-      _renderModel = Normal(hole);
+  Widget build(BuildContext context, WidgetRef ref) {
+    // 1. Parse route arguments and subscribe to Riverpod state.
+    final parsed = useMemoized(
+      () => _parseDetailArguments(arguments),
+      [arguments],
+    );
+    // Isolate HoleFloors per route instance so opening the same hole again
+    // via jumpToFloorInNewPage does not share pagination state between routes.
+    final routeToken = useMemoized(Object.new);
+    final mode = parsed.mode;
+    final int? normalHoleId = switch (mode) {
+      NormalHoleMode(:final holeId) => holeId,
+      _ => null,
+    };
+    // Prefer server-refreshed metadata once available, falling back to the
+    // route-supplied OTHole without mutating HoleMeta during build.
+    final OTHole? hole = normalHoleId != null
+        ? (ref.watch(holeMetaProvider(normalHoleId)) ?? parsed.initialHole)
+        : null;
+    final FileImage? backgroundImage = ref.watch(forumBackgroundImageProvider);
+    final bool isAiSummaryEnabled = ref.watch(forumAiSummaryEnabledProvider);
+    // Only watch hiddenMyReplies in MyRepliesMode to avoid unnecessary rebuilds.
+    final Set<int> hiddenMyReplies = mode is MyRepliesMode
+        ? ref.watch(forumHiddenMyRepliesProvider)
+        : const <int>{};
 
-      // Record view history
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        SettingsProvider.getInstance().viewHistory = [
-          hole.hole_id!,
-          // Limit the number of view history, and avoid duplicate entries
-          ...SettingsProvider.getInstance()
-              .viewHistory
-              .filter((id) => id != hole.hole_id!)
-              .take(SettingsProvider.MAX_VIEW_HISTORY - 1)
-        ];
+    final floorsProvider = holeFloorsProvider(mode, routeToken);
+    final floorsAsync = ref.watch(floorsProvider);
+
+    // 2. Local UI-only state managed by hooks.
+    final selectedPerson = useState<String?>(null);
+    final multiSelectMode = useState(false);
+    // Track selected floors by floor_id so selection survives floor replacements.
+    final selectedFloors = useState<Set<int>>(const <int>{});
+    // Include a monotonic sequence number so re-highlighting the same floor
+    // remounts _HighlightFadeWrapper and replays the fade animation.
+    final highlightState = useState<({int floorId, int seq})?>(null);
+    final highlightSeq = useRef(0);
+    final highlightTimer = useRef<Timer?>(null);
+    final isOpeningSummary = useState(false);
+    final filterQuery = useState<PostFilterQuery?>(null);
+    final filterLoadAllFuture = useState<Future<List<OTFloor>>?>(null);
+    final isFilterLoadingAll =
+        useFuture(filterLoadAllFuture.value).connectionState ==
+            ConnectionState.waiting;
+    final listController = useMemoized(ListController.new);
+    useEffect(() => listController.dispose, [listController]);
+
+    final ScrollController scrollController =
+        PrimaryScrollController.of(context);
+
+    // 3. Floor highlight, scrolling, and cross-modal location helpers.
+    void triggerHighlight(int floorId) {
+      if (!context.mounted) return;
+      highlightTimer.value?.cancel();
+      highlightState.value = (floorId: floorId, seq: ++highlightSeq.value);
+      highlightTimer.value = Timer(const Duration(milliseconds: 1500), () {
+        if (context.mounted) highlightState.value = null;
       });
+    }
 
-      // Update hole view count
-      if (hole.hole_id != null) {
+    bool isFloorVisible(OTFloor floor) {
+      if (mode is MyRepliesMode && hiddenMyReplies.contains(floor.floor_id)) {
+        return false;
+      }
+      if (mode is NormalHoleMode &&
+          selectedPerson.value != null &&
+          floor.anonyname != selectedPerson.value) {
+        return false;
+      }
+      final query = filterQuery.value;
+      if (query != null && query.isActive && !query.matchesFloor(floor)) {
+        return false;
+      }
+      return true;
+    }
+
+    int indexOfFloor(List<OTFloor> items, OTFloor target) =>
+        target.floor_id != null
+            ? items.indexWhere((f) => f.floor_id == target.floor_id)
+            : items.indexOf(target);
+
+    Future<void> animateToIndex(int index, {double alignment = 0}) async {
+      if (index < 0) return;
+      // Wait for SuperListView to finish laying out any newly loaded or
+      // unhidden items before animating to the target index.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!context.mounted ||
+          !listController.isAttached ||
+          !scrollController.hasClients) {
+        return;
+      }
+      listController.animateToItem(
+        index: index,
+        scrollController: scrollController,
+        alignment: alignment,
+        duration: (_) => const Duration(milliseconds: 500),
+        curve: (_) => Curves.easeInOut,
+      );
+    }
+
+    Future<void> scrollToFloor(List<OTFloor> allFloors, OTFloor target) =>
+        animateToIndex(
+          indexOfFloor(allFloors.where(isFloorVisible).toList(), target),
+        );
+
+    Future<void> loadAllAndScrollToEnd({bool forceRefresh = false}) async {
+      try {
+        final allFloors = await ref
+            .read(floorsProvider.notifier)
+            .ensureAllLoaded(forceRefresh: forceRefresh);
+        if (!context.mounted) return;
+        final visibleCount = allFloors.where(isFloorVisible).length;
+        if (visibleCount == 0) return;
+        // Align the last visible floor to the bottom edge (alignment: 1).
+        await animateToIndex(visibleCount - 1, alignment: 1);
+      } catch (_) {
+        // we don't care if we failed to scroll to the end.
+      }
+    }
+
+    Future<void> afterReply() async {
+      if (normalHoleId != null && context.mounted) {
+        unawaited(ref.read(holeMetaProvider(normalHoleId).notifier).reload());
+      }
+      await loadAllAndScrollToEnd(forceRefresh: true);
+    }
+
+    Future<void> locateFloor(OTFloor floor) async {
+      // Cross-hole mentions or non-normal list modes open a separate detail page.
+      if (normalHoleId == null || floor.hole_id != normalHoleId) {
+        await OTFloorMentionWidget.jumpToFloorInNewPage(context, floor);
+        return;
+      }
+      // Look up this page's route on demand (not during build) and collapse any
+      // nested mention/summary sheets above it before scrolling.
+      final pageRoute = ModalRoute.of(context);
+      if (pageRoute != null && !pageRoute.isCurrent) {
+        Navigator.of(context).popUntil((route) => route == pageRoute);
+        await Future.delayed(const Duration(milliseconds: 350));
+      }
+      if (!context.mounted) return;
+      // Clear "only this person" or local filter if it would hide the target floor.
+      if (selectedPerson.value != null &&
+          selectedPerson.value != floor.anonyname) {
+        selectedPerson.value = null;
+      }
+      if (filterQuery.value != null && !filterQuery.value!.matchesFloor(floor)) {
+        filterQuery.value = null;
+      }
+      // Fast path: if the target floor is already in memory, scroll directly
+      // without fetching all floors from the server.
+      // Or, after loading all data by ensureAllLoaded() and scroll there.
+      final loadedFloors = ref.read(floorsProvider).value?.items;
+      final floors =
+          loadedFloors != null && indexOfFloor(loadedFloors, floor) >= 0
+              ? loadedFloors
+              : await ref.read(floorsProvider.notifier).ensureAllLoaded();
+      if (!context.mounted) return;
+      // Do the scroll and highlight the item widget.
+      await scrollToFloor(floors, floor);
+      if (floor.floor_id != null) triggerHighlight(floor.floor_id!);
+    }
+
+    // 4. Lifecycle side effects.
+    // Effect 1: toggle screenshot warning, record view history, and report view count.
+    useEffect(() {
+      StateProvider.needScreenshotWarning = true;
+      if (normalHoleId != null) {
+        // Defer writing SettingsProvider until after build completes.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          SettingsProvider.getInstance().viewHistory = [
+            normalHoleId,
+            // Limit the number of view history, and avoid duplicate entries
+            ...SettingsProvider.getInstance()
+                .viewHistory
+                .filter((id) => id != normalHoleId)
+                .take(SettingsProvider.MAX_VIEW_HISTORY - 1)
+          ];
+        });
         unawaited(
-            ForumRepository.getInstance().updateHoleViewCount(hole.hole_id!));
+            ForumRepository.getInstance().updateHoleViewCount(normalHoleId));
       }
-    } else if (widget.arguments!.containsKey('searchKeyword')) {
-      _renderModel = Search(
-          widget.arguments!['searchKeyword'],
-          widget.arguments!['searchDateRange'],
-          widget.arguments!['searchAccurate']);
-    } else if (widget.arguments?['punishmentHistory'] == true) {
-      _renderModel = PunishmentHistory();
-    } else if (widget.arguments?['myReplies'] == true) {
-      _renderModel = MyReplies();
-    } else if (widget.arguments?['viewHistory'] == true) {
-      _renderModel = ViewHistory();
-    }
+      return () => StateProvider.needScreenshotWarning = false;
+    }, [normalHoleId]);
 
-    shouldScrollToEnd = widget.arguments?['scroll_to_end'] == true;
-    locateFloor = widget.arguments?["locate"];
+    // Effect 2: cancel highlight timer on unmount.
+    useEffect(() => () => highlightTimer.value?.cancel(), const []);
 
-    StateProvider.needScreenshotWarning = true;
-  }
-
-  /// Refresh the list view.
-  Future<void> refreshListView(
-      {bool scrollToEnd = false, bool queueDataClear = true}) async {
-    _allDataLoaded = false;
-    _loadAllContentFuture = null;
-    await _listViewController.notifyUpdate(queueDataClear: queueDataClear);
-
-    if (scrollToEnd) {
-      setState(() {
-        shouldScrollToEnd = true;
-      });
-    }
-    if (mounted && _filterShown) {
-      setState(_loadAllForFilter);
-    }
-  }
-
-  @override
-  void dispose() {
-    _highlightTimer?.cancel();
-    StateProvider.needScreenshotWarning = false;
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (mounted) {
-        if (locateFloor != null) {
-          try {
-            if (!_allDataLoaded) {
-              await _loadAllContent();
+    // Effect 3: handle one-shot initial locateFloor or scrollToEnd arguments
+    // after the first frame so scroll/list controllers are attached.
+    useEffect(() {
+      if (parsed.locateFloor == null && !parsed.scrollToEnd) return null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(Future<void>(() async {
+          if (!context.mounted) return;
+          if (parsed.locateFloor != null) {
+            try {
+              final allFloors =
+                  await ref.read(floorsProvider.notifier).ensureAllLoaded();
+              if (!context.mounted) return;
+              await scrollToFloor(allFloors, parsed.locateFloor!);
+            } catch (_) {
+              // we don't care if we failed to scroll to the floor.
             }
-
-            final floorToJump = locateFloor!;
-            _listViewController.scheduleLoadedCallback(() async {
-              await _listViewController.scrollToItem(floorToJump);
-            }, rebuild: true);
-            locateFloor = null;
-          } catch (_) {
-            // we don't care if we failed to scroll to the floor.
           }
-        }
+          if (parsed.scrollToEnd && context.mounted) {
+            await loadAllAndScrollToEnd();
+          }
+        }));
+      });
+      return null;
+    }, const []);
 
-        if (shouldScrollToEnd) {
-          await _loadAllAndScrollToEnd();
-          shouldScrollToEnd = false;
+    // Effect 4: when local filtering is open in NormalHoleMode, ensure all
+    // floors are loaded so matches on later pages appear (including after refresh).
+    final filterOpen = filterQuery.value != null;
+    final hasMoreFloors = floorsAsync.value?.hasMore == true;
+    useEffect(() {
+      if (mode is! NormalHoleMode ||
+          !filterOpen ||
+          !hasMoreFloors ||
+          isFilterLoadingAll) {
+        return null;
+      }
+      final future = ref.read(floorsProvider.notifier).ensureAllLoaded();
+      filterLoadAllFuture.value = future;
+      unawaited(future.catchError((Object e, StackTrace st) {
+        if (context.mounted) Noticing.showErrorDialog(context, e, trace: st);
+        return const <OTFloor>[];
+      }));
+      return null;
+    }, [filterOpen, hasMoreFloors, floorsAsync.value]);
+
+    // 5. Page-level actions (AI summary sheet and pull-to-refresh).
+    final bool shouldShowAiSummaryEntry =
+        hole != null && hole.ai_summary_available == true && isAiSummaryEnabled;
+
+    Future<void> openAiSummarySheet() async {
+      if (hole == null || isOpeningSummary.value) return;
+      isOpeningSummary.value = true;
+      try {
+        final totalFloors = (hole.reply ?? 0) + 1;
+        await showPlatformModalSheet(
+          context: context,
+          material: MaterialModalSheetData(
+            isScrollControlled: true,
+            backgroundColor: Colors.transparent,
+            barrierColor: Colors.black54,
+            useSafeArea: true,
+          ),
+          cupertino: CupertinoModalSheetData(barrierColor: Colors.black54),
+          // Modal sheets mount in the Navigator overlay outside this subtree,
+          // so FloorHighlightScope must be re-provided explicitly.
+          builder: (sheetContext) => FloorHighlightScope(
+            onHighlight: triggerHighlight,
+            onLocate: locateFloor,
+            child: AiSummarySheet(
+              holeId: hole.hole_id!,
+              totalFloors: totalFloors,
+              floorResolver: (floorNumber) =>
+                  ref.read(floorsProvider.notifier).resolveFloor(floorNumber),
+            ),
+          ),
+        );
+      } finally {
+        if (context.mounted) {
+          isOpeningSummary.value = false;
         }
       }
-    });
-    _backgroundImage = SettingsProvider.getInstance().backgroundImage;
-    final pagedListView = PagedListView<OTFloor>(
-      pagedController: _listViewController,
-      noneItem: OTFloor.dummy(),
-      withScrollbar: true,
-      scrollController: PrimaryScrollController.of(context),
-      dataReceiver: _loadContent,
-      builder: _getListItems,
-      loadingBuilder: (BuildContext context) => Container(
-        padding: const EdgeInsets.all(8),
-        child: Center(child: PlatformCircularProgressIndicator()),
-      ),
-      endBuilder: (context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: switch (_renderModel) {
-            Normal(hole: var hole) when (hole.view ?? -1) >= 0 =>
-              Text(S.of(context).view_count(hole.view.toString())),
-            _ => Text(S.of(context).end_reached),
-          },
+    }
+
+    Future<void> handleRefresh() async {
+      HapticFeedback.mediumImpact();
+
+      // when users pull to refresh under "only this person" mode,
+      // the mode should be quited since if the floor is deep
+      // the initial request won't fetch them, and the page will be blank.
+      if (hole != null &&
+          selectedPerson.value != hole.floors?.first_floor?.anonyname) {
+        selectedPerson.value = null;
+      }
+      try {
+        await Future.wait([
+          ref.read(floorsProvider.notifier).refresh(),
+          if (normalHoleId != null)
+            ref.read(holeMetaProvider(normalHoleId).notifier).reload(),
+        ]);
+      } catch (error, st) {
+        // HoleFloors.refresh keeps the existing list on failure; surface the error here.
+        if (context.mounted) {
+          Noticing.showErrorDialog(context, error, trace: st);
+        }
+      }
+    }
+
+    // 6. Derive visible items (carrying each floor's original index so
+    //    NormalHoleMode keeps real floor numbers even when filtered).
+    final displayedFloorsAsync = useMemoized(
+      () => floorsAsync.whenData(
+        (paged) => PagedState<({OTFloor floor, int floorIndex}), int>(
+          items: List<({OTFloor floor, int floorIndex})>.unmodifiable([
+            for (final (i, floor) in paged.items.indexed)
+              if (isFloorVisible(floor)) (floor: floor, floorIndex: i),
+          ]),
+          cursor: paged.cursor,
+          hasMore: paged.hasMore,
+          isLoadingMore: paged.isLoadingMore,
+          loadMoreFailure: paged.loadMoreFailure,
         ),
       ),
-      // Only show empty message when searching, for now.
-      emptyBuilder: switch (_renderModel) {
-        Search() => (context) => Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(S.of(context).no_data),
-              ),
-            ),
-        _ => null,
-      },
-      onDismissItem: switch (_renderModel) {
-        MyReplies() => (context, index, item) {
-            SettingsProvider.getInstance().hiddenMyReplies = [
-              item.floor_id!,
-              ...SettingsProvider.getInstance().hiddenMyReplies
-            ];
-            Noticing.showMaterialNotice(
-                context, S.of(context).hide_post_success);
-          },
-        _ => null
-      },
-      onConfirmDismissItem: switch (_renderModel) {
-        MyReplies() => (context, index, item) =>
-            Noticing.showConfirmationDialog(
-                context, S.of(context).hide_post_confirm,
-                isConfirmDestructive: true),
-        _ => null
-      },
+      [
+        mode,
+        floorsAsync,
+        hiddenMyReplies,
+        selectedPerson.value,
+        filterQuery.value,
+      ],
     );
 
-    return PlatformScaffold(
+    // Built via a helper taking Scaffold's inner [bodyContext] so RefreshIndicator
+    // reads the MediaQuery top padding below the AppBar.
+    Widget buildPagedListView(BuildContext bodyContext) =>
+        PagedListViewV2<({OTFloor floor, int floorIndex})>(
+          asyncState: displayedFloorsAsync,
+          scrollController: scrollController,
+          listController: listController,
+          withScrollbar: true,
+          onLoadMore: () => ref.read(floorsProvider.notifier).loadMore(),
+          onRefresh: handleRefresh,
+          onRetryInitial: () => ref.invalidate(floorsProvider),
+          itemKey: (entry) => entry.floor.floor_id ?? entry.floor,
+          // Pass the page-level [context] (not the row's itemContext) so async
+          // notices and dialogs from context menus stay mounted if rows recycle.
+          itemBuilder: (_, _, entry) => _buildListItem(
+            context,
+            ref,
+            entry.floorIndex,
+            entry.floor,
+            floorsProvider: floorsProvider,
+            hole: hole,
+            hasBackgroundImage: backgroundImage != null,
+            selectedPerson: selectedPerson,
+            multiSelectMode: multiSelectMode,
+            selectedFloors: selectedFloors,
+            highlight: highlightState.value,
+            afterReply: afterReply,
+          ),
+          endWidget: Center(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: switch (mode) {
+                NormalHoleMode() when (hole?.view ?? -1) >= 0 =>
+                  Text(S.of(bodyContext).view_count(hole!.view.toString())),
+                _ => Text(S.of(bodyContext).end_reached),
+              },
+            ),
+          ),
+          // Only show empty message when searching, for now.
+          emptyWidget: switch (mode) {
+            SearchFloorMode() => Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(S.of(bodyContext).no_data),
+                  ),
+                ),
+            _ => null,
+          },
+          onDismissItem: switch (mode) {
+            MyRepliesMode() => (context, index, entry) {
+                SettingsProvider.getInstance().hiddenMyReplies = [
+                  entry.floor.floor_id!,
+                  ...SettingsProvider.getInstance().hiddenMyReplies
+                ];
+                Noticing.showMaterialNotice(
+                    context, S.of(context).hide_post_success);
+              },
+            _ => null
+          },
+          onConfirmDismissItem: switch (mode) {
+            MyRepliesMode() => (context, index, entry) =>
+                Noticing.showConfirmationDialog(
+                    context, S.of(context).hide_post_confirm,
+                    isConfirmDestructive: true),
+            _ => null
+          },
+        );
+
+    final scaffold = PlatformScaffold(
       iosContentPadding: false,
       iosContentBottomPadding: false,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       material: (context, platform) => MaterialScaffoldData(
-        floatingActionButton: _shouldShowAiSummaryEntry
+        floatingActionButton: shouldShowAiSummaryEntry
             ? FloatingActionButton.extended(
-                onPressed: _isOpeningSummary ? null : _openAiSummarySheet,
+                onPressed: isOpeningSummary.value ? null : openAiSummarySheet,
                 icon: const Icon(Icons.auto_awesome),
                 label: Text(S.of(context).ai_summary_title),
               )
@@ -503,23 +1040,19 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       ),
       appBar: PlatformAppBarX(
         title: TopController(
-          controller: PrimaryScrollController.of(context),
-          child: switch (_renderModel) {
-            Normal(hole: var hole) => Text("#${hole.hole_id}"),
-            Search() => Text(S.of(context).search_result),
-            MyReplies() => Text(S.of(context).list_my_replies),
-            ViewHistory() => Text(S.of(context).list_view_history),
-            PunishmentHistory() => Text(S.of(context).list_my_punishments),
+          controller: scrollController,
+          child: switch (mode) {
+            NormalHoleMode(:final holeId) => Text("#$holeId"),
+            SearchFloorMode() => Text(S.of(context).search_result),
+            MyRepliesMode() => Text(S.of(context).list_my_replies),
+            ViewHistoryMode() => Text(S.of(context).list_view_history),
+            PunishmentHistoryMode() => Text(S.of(context).list_my_punishments),
           },
         ),
         trailingActions: [
-          if (_renderModel
-              case Normal(
-                hole: var hole,
-                selectedPerson: var selectedPerson
-              )) ...[
-            _buildSubscribeActionButton(),
-            _buildFavoredActionButton(),
+          if (hole != null) ...[
+            _SubscribeToggleButton(fallbackHole: hole),
+            _FavoriteToggleButton(fallbackHole: hole),
             PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(PlatformX.isMaterial(context)
@@ -528,7 +1061,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               onPressed: () async {
                 if (await OTEditor.createNewReply(
                     context, hole.hole_id, null)) {
-                  refreshListView(scrollToEnd: true);
+                  await afterReply();
                 }
               },
             ),
@@ -537,53 +1070,54 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                 PopupMenuOption(
                   label: S.of(context).scroll_to_new,
                   onTap: (_) {
-                    _allDataLoaded = false;
-                    _loadAllContentFuture = null;
-                    _loadAllAndScrollToEnd();
+                    unawaited(loadAllAndScrollToEnd(forceRefresh: true));
                   },
                 ),
                 PopupMenuOption(
                     label: S.of(context).scroll_to_end,
                     onTap: (_) {
-                      setState(() {
-                        shouldScrollToEnd = true;
-                      });
+                      unawaited(loadAllAndScrollToEnd());
                     }),
                 PopupMenuOption(
-                    label: S.of(context).search,
-                    onTap: (_) => _toggleFilter()),
+                  label: S.of(context).search,
+                  onTap: (_) => filterQuery.value = filterQuery.value == null
+                      ? const PostFilterQuery.empty()
+                      : null,
+                ),
                 PopupMenuOption(
-                    label: selectedPerson == hole.floors?.first_floor?.anonyname
+                    label: selectedPerson.value ==
+                            hole.floors?.first_floor?.anonyname
                         ? S.of(context).show_all_replies
                         : S.of(context).only_show_dz,
                     onTap: (_) {
-                      setState(() {
-                        if ((_renderModel as Normal).selectedPerson !=
-                            hole.floors?.first_floor?.anonyname) {
-                          (_renderModel as Normal).selectedPerson =
-                              hole.floors?.first_floor?.anonyname;
-                        } else {
-                          (_renderModel as Normal).selectedPerson = null;
-                        }
-                      });
+                      if (selectedPerson.value !=
+                          hole.floors?.first_floor?.anonyname) {
+                        selectedPerson.value =
+                            hole.floors?.first_floor?.anonyname;
+                      } else {
+                        selectedPerson.value = null;
+                      }
                     }),
                 PopupMenuOption(
-                    label: _multiSelectMode
+                    label: multiSelectMode.value
                         ? S.of(context).multiple_select_mode_exit
                         : S.of(context).multiple_select_mode_enter,
                     onTap: (_) {
-                      setState(() {
-                        _multiSelectMode = !_multiSelectMode;
-                        // if we have just entered multi-choice mode, clear the selected floors.
-                        if (_multiSelectMode) {
-                          _selectedFloors.clear();
-                        }
-                      });
+                      multiSelectMode.value = !multiSelectMode.value;
+                      // if we have just entered multi-choice mode, clear the selected floors.
+                      if (multiSelectMode.value) {
+                        selectedFloors.value = const <int>{};
+                      }
                     }),
                 PopupMenuOption(
                   label: S.of(context).share_hole,
                   onTap: (_) async {
-                    if (await _shareHoleAsText()) {
+                    if (await _shareHoleAsText(
+                        context,
+                        hole,
+                        () => ref
+                            .read(floorsProvider.notifier)
+                            .ensureAllLoaded())) {
                       if (context.mounted) {
                         Noticing.showMaterialNotice(
                             context, S.of(context).shareHoleSuccess);
@@ -629,16 +1163,8 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                   : const Icon(CupertinoIcons.ellipsis),
             ),
           ] else
-            PlatformIconButton(
-              padding: EdgeInsets.zero,
-              icon: Icon(PlatformX.isMaterial(context)
-                  ? (_filterShown ? Icons.search_off : Icons.search)
-                  : (_filterShown
-                      ? CupertinoIcons.xmark_circle
-                      : CupertinoIcons.search)),
-              onPressed: _toggleFilter,
-            ),
-          if (_renderModel case ViewHistory())
+            PostFilterToggleButton(query: filterQuery),
+          if (mode case ViewHistoryMode())
             PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(Icons.delete),
@@ -648,11 +1174,11 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                         isConfirmDestructive: true) ==
                     true) {
                   SettingsProvider.getInstance().viewHistory = [];
-                  refreshListView(queueDataClear: false);
+                  await ref.read(floorsProvider.notifier).refresh();
                 }
               },
             ),
-          if (_renderModel case MyReplies())
+          if (mode case MyRepliesMode())
             PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(Icons.restore_page),
@@ -662,8 +1188,6 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                         isConfirmDestructive: false) ==
                     true) {
                   SettingsProvider.getInstance().hiddenMyReplies = [];
-                  // Set `queueDataClear` to false to instantly clear the [ListView]
-                  refreshListView(queueDataClear: false);
                 }
               },
             )
@@ -672,63 +1196,20 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       body: Builder(
         // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
         builder: (context) {
-          final Widget listContent = switch (_renderModel) {
-            Normal() => RefreshIndicator(
-                edgeOffset: MediaQuery.of(context).padding.top,
-                color: Theme.of(context).colorScheme.secondary,
-                backgroundColor: Theme.of(context).dialogTheme.backgroundColor,
-                onRefresh: () async {
-                  HapticFeedback.mediumImpact();
-
-                  // when users pull to refresh under "only this person" mode,
-                  // the mode should be quited since if the floor is deep
-                  // the initial request won't fetch them, and the page will be blank.
-                  if ((_renderModel as Normal).selectedPerson !=
-                      (_renderModel as Normal)
-                          .hole
-                          .floors
-                          ?.first_floor
-                          ?.anonyname) {
-                    (_renderModel as Normal).selectedPerson = null;
-                  }
-                  await refreshListView();
-                },
-                child: pagedListView),
-            _ => pagedListView,
-          };
           final Widget content = Container(
-            decoration: _backgroundImage == null
+            decoration: backgroundImage == null
                 ? null
                 : BoxDecoration(
                     image: DecorationImage(
-                        image: _backgroundImage!, fit: BoxFit.cover)),
-            child: Column(
-              children: [
-                if (_filterShown)
-                  FutureBuilder<List<OTFloor>>(
-                    future: _loadAllContentFuture,
-                    builder: (context, snapshot) => PostFilterBar(
-                      query: _filterQuery,
-                      onChanged: (query) =>
-                          setState(() => _filterQuery = query),
-                      onClose: _toggleFilter,
-                      isLoading:
-                          snapshot.connectionState == ConnectionState.waiting,
-                      topSafeArea: PlatformX.isCupertino(context),
-                    ),
-                  ),
-                Expanded(
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeTop: _filterShown && PlatformX.isCupertino(context),
-                    child: listContent,
-                  ),
-                ),
-              ],
+                        image: backgroundImage, fit: BoxFit.cover)),
+            child: PostFilterBody(
+              query: filterQuery,
+              isLoading: isFilterLoadingAll,
+              child: buildPagedListView(context),
             ),
           );
 
-          if (!_shouldShowAiSummaryEntry || PlatformX.isMaterial(context)) {
+          if (!shouldShowAiSummaryEntry || PlatformX.isMaterial(context)) {
             return content;
           }
           return Stack(
@@ -737,53 +1218,36 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               Positioned(
                 right: 16,
                 bottom: 16 + MediaQuery.of(context).padding.bottom,
-                child: _buildAiSummaryFloatingButton(context),
+                child: _buildAiSummaryFloatingButton(
+                  context,
+                  isOpeningSummary: isOpeningSummary.value,
+                  onPressed: openAiSummarySheet,
+                ),
               ),
             ],
           );
         },
       ),
     ).withWatermarkRegion();
-  }
 
-  void _toggleFilter() {
-    setState(() {
-      _filterShown = !_filterShown;
-      if (_filterShown) {
-        _loadAllForFilter();
-      } else {
-        _filterQuery = const PostFilterQuery.empty();
-      }
-    });
-  }
-
-  void _loadAllForFilter() {
-    if (_renderModel is! Normal ||
-        _allDataLoaded ||
-        _loadAllContentFuture != null) {
-      return;
-    }
-    unawaited(
-      _loadAllContent().catchError((Object e, StackTrace st) {
-        if (mounted) Noticing.showErrorDialog(context, e, trace: st);
-        return const <OTFloor>[];
-      }),
+    // Wrap the whole scaffold so mention cards anywhere on this page (and any
+    // sheets they open) can locate and highlight floors in this route.
+    return FloorHighlightScope(
+      onHighlight: triggerHighlight,
+      onLocate: locateFloor,
+      child: scaffold,
     );
   }
 
-  bool get _shouldShowAiSummaryEntry {
-    if (_renderModel case Normal(hole: var hole)) {
-      return hole.ai_summary_available == true &&
-          SettingsProvider.getInstance().isAiSummaryEnabled;
-    }
-    return false;
-  }
-
-  Widget _buildAiSummaryFloatingButton(BuildContext context) {
+  Widget _buildAiSummaryFloatingButton(
+    BuildContext context, {
+    required bool isOpeningSummary,
+    required VoidCallback onPressed,
+  }) {
     // Only used for Cupertino — Material uses MaterialScaffoldData.floatingActionButton
     return CupertinoButton.filled(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      onPressed: _isOpeningSummary ? null : _openAiSummarySheet,
+      onPressed: isOpeningSummary ? null : onPressed,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -795,264 +1259,52 @@ class BBSPostDetailState extends State<BBSPostDetail> {
     );
   }
 
-  Future<void> _openAiSummarySheet() async {
-    if (_renderModel is! Normal) return;
-    if (_isOpeningSummary) return;
-    setState(() => _isOpeningSummary = true);
-    try {
-      final hole = (_renderModel as Normal).hole;
-      final totalFloors = (hole.reply ?? 0) + 1;
-      await showPlatformModalSheet(
-        context: context,
-        material: MaterialModalSheetData(
-          isScrollControlled: true,
-          backgroundColor: Colors.transparent,
-          barrierColor: Colors.black54,
-          useSafeArea: true,
-        ),
-        cupertino: CupertinoModalSheetData(barrierColor: Colors.black54),
-        builder: (sheetContext) => FloorHighlightScope(
-          onHighlight: _triggerHighlight,
-          onLocate: _locateFloor,
-          child: AiSummarySheet(
-            holeId: hole.hole_id!,
-            totalFloors: totalFloors,
-            floorResolver: _resolveFloor,
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _isOpeningSummary = false);
-      }
-    }
-  }
-
-  Future<OTFloor?> _resolveFloor(int floorNumber) async {
-    final allFloors = await _loadAllContent();
-    // Try matching by floor_id first, then by index (1-based floor number)
-    var target = allFloors.firstWhereOrNull((f) => f.floor_id == floorNumber);
-    if (target == null) {
-      final index = floorNumber - 1;
-      if (index >= 0 && index < allFloors.length) {
-        target = allFloors[index];
-      }
-    }
-    return target;
-  }
-
-  Future<void> _locateFloor(OTFloor floor) async {
-    Navigator.of(context).pop();
-    await Future.delayed(const Duration(milliseconds: 350));
-    if (!mounted) return;
-    await _listViewController.scrollToItem(floor);
-    if (floor.floor_id != null) _triggerHighlight(floor.floor_id!);
-  }
-
-  void _triggerHighlight(int floorId) {
-    if (!mounted) return;
-    _highlightTimer?.cancel();
-    setState(() => _highlightFloorId = floorId);
-    _highlightTimer = Timer(const Duration(milliseconds: 1500), () {
-      if (mounted) setState(() => _highlightFloorId = null);
-    });
-  }
-
-  Future<List<OTFloor>> _loadAllContent() async {
-    if (_allDataLoaded) {
-      return List.generate(
-        _listViewController.length(),
-        (index) => _listViewController.getElementAt(index),
-      );
-    }
-    final Future<List<OTFloor>> future =
-        _loadAllContentFuture ??= _fetchAllContent();
-    try {
-      return await future;
-    } catch (_) {
-      if (identical(_loadAllContentFuture, future)) {
-        _loadAllContentFuture = null;
-      }
-      rethrow;
-    }
-  }
-
-  Future<List<OTFloor>> _fetchAllContent() async {
-    final allFloors = await ForumRepository.getInstance()
-        .loadFloors((_renderModel as Normal).hole, offset: 0, size: 0);
-    if (allFloors == null) {
-      throw Exception("Failed to fetch all floors");
-    }
-    _listViewController.replaceAllDataWith(allFloors);
-    _allDataLoaded = true;
-    return allFloors;
-  }
-
-  Future<void> _loadAllAndScrollToEnd() async {
-    try {
-      if (!_allDataLoaded) {
-        await _loadAllContent();
-      }
-      // scroll to end.
-      _listViewController.scheduleLoadedCallback(
-        () async => await _listViewController.scrollToEnd(),
-        rebuild: true,
-      );
-    } catch (_) {
-      // we don't care if we failed to scroll to the end.
-    }
-  }
-
-  Widget _buildFavoredActionButton() {
-    final notFavoredIcon = IconWithNumberTextButton(
-      icon: PlatformX.isMaterial(context)
-          ? Icons.star_outline
-          : CupertinoIcons.star,
-      text: "${(_renderModel as Normal).hole.favorite_count}",
-    );
-
-    void toggleFavoredState() {
-      final normalModel = _renderModel as Normal;
-      if (normalModel.isFavored == null) return;
-      setState(() {
-        normalModel.isFavored = !normalModel.isFavored!;
-        final favorCnt = normalModel.hole.favorite_count;
-        if (favorCnt != null) {
-          normalModel.hole.favorite_count =
-              normalModel.isFavored! ? favorCnt + 1 : favorCnt - 1;
-        }
-      });
-    }
-
-    return PlatformIconButton(
-      padding: EdgeInsets.zero,
-      icon: FutureWidget<bool>(
-        future: (_renderModel as Normal).isHoleFavorite(),
-        loadingBuilder: notFavoredIcon,
-        successBuilder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
-          final normalModel = _renderModel as Normal;
-          final isFavored = snapshot.data!;
-          return isFavored
-              ? IconWithNumberTextButton(
-                  icon: PlatformX.isMaterial(context)
-                      ? Icons.star
-                      : CupertinoIcons.star_fill,
-                  text: "${(_renderModel as Normal).hole.favorite_count}",
-                )
-              : IconWithNumberTextButton(
-                  icon: PlatformX.isMaterial(context)
-                      ? Icons.star_outline
-                      : CupertinoIcons.star,
-                  text: "${(_renderModel as Normal).hole.favorite_count}",
-                );
-        },
-        errorBuilder: () => Icon(
-          PlatformIcons(context).error,
-          color: Theme.of(context).colorScheme.error,
-        ),
-      ),
-      onPressed: () async {
-        final normalModel = _renderModel as Normal;
-        if (normalModel.isFavored == null) return;
-        toggleFavoredState();
-        await ForumRepository.getInstance()
-            .setFavorite(
-                normalModel.isFavored!
-                    ? SetStatusMode.ADD
-                    : SetStatusMode.DELETE,
-                normalModel.hole.hole_id)
-            .onError((dynamic error, stackTrace) {
-          Noticing.showNotice(context, error.toString(),
-              title: S.of(context).operation_failed, useSnackBar: false);
-          toggleFavoredState();
-          return null;
-        });
-      },
-    );
-  }
-
-  // TODO: refactor to reduce redundant code
-  Widget _buildSubscribeActionButton() {
-    final notSubscribedIcon = IconWithNumberTextButton(
-      icon: PlatformX.isMaterial(context)
-          ? Icons.visibility_off
-          : CupertinoIcons.eye_slash,
-      text: "${(_renderModel as Normal).hole.subscription_count}",
-    );
-
-    void toggleSubscribedState() {
-      final normalModel = _renderModel as Normal;
-      if (normalModel.isSubscribed == null) return;
-      setState(() {
-        normalModel.isSubscribed = !normalModel.isSubscribed!;
-        final subCnt = normalModel.hole.subscription_count;
-        if (subCnt != null) {
-          normalModel.hole.subscription_count =
-              normalModel.isSubscribed! ? subCnt + 1 : subCnt - 1;
-        }
-      });
-    }
-
-    return PlatformIconButton(
-      padding: EdgeInsets.zero,
-      icon: FutureWidget<bool>(
-        future: (_renderModel as Normal).isHoleSubscribed(),
-        loadingBuilder: notSubscribedIcon,
-        successBuilder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
-          final normalModel = _renderModel as Normal;
-          final isSubscribed = snapshot.data!;
-          return isSubscribed
-              ? IconWithNumberTextButton(
-                  icon: PlatformX.isMaterial(context)
-                      ? Icons.visibility
-                      : CupertinoIcons.eye,
-                  text: "${(_renderModel as Normal).hole.subscription_count}",
-                )
-              : IconWithNumberTextButton(
-                  icon: PlatformX.isMaterial(context)
-                      ? Icons.visibility_off
-                      : CupertinoIcons.eye_slash,
-                  text: "${(_renderModel as Normal).hole.subscription_count}",
-                );
-        },
-        errorBuilder: () => Icon(
-          PlatformIcons(context).error,
-          color: Theme.of(context).colorScheme.error,
-        ),
-      ),
-      onPressed: () async {
-        final normalModel = _renderModel as Normal;
-        if (normalModel.isSubscribed == null) return;
-        toggleSubscribedState();
-        await ForumRepository.getInstance()
-            .setSubscription(
-                normalModel.isSubscribed!
-                    ? SetStatusMode.ADD
-                    : SetStatusMode.DELETE,
-                normalModel.hole.hole_id)
-            .onError((dynamic error, stackTrace) {
-          Noticing.showNotice(context, error.toString(),
-              title: S.of(context).operation_failed, useSnackBar: false);
-          toggleSubscribedState();
-          return null;
-        });
-      },
-    );
-  }
-
   List<OTTag> deepCopyTagList(List<OTTag> list) =>
       list.map((e) => OTTag.fromJson(jsonDecode(jsonEncode(e)))).toList();
 
   List<Widget> _buildContextMenu(
-      BuildContext menuContext, OTFloor e, int index) {
+    BuildContext context,
+    BuildContext menuContext,
+    WidgetRef ref,
+    OTFloor e,
+    int index, {
+    required HoleFloorsProvider floorsProvider,
+    required OTHole? hole,
+    required ValueNotifier<String?> selectedPerson,
+  }) {
+    void reloadHoleMeta() {
+      final holeId = hole?.hole_id;
+      if (holeId != null && context.mounted) {
+        unawaited(ref.read(holeMetaProvider(holeId).notifier).reload());
+      }
+    }
+
+    Future<void> refreshSingleFloor(OTFloor floor) async {
+      final floorId = floor.floor_id;
+      if (floorId == null) return;
+      ForumRepository.getInstance().invalidateFloorCache(floorId);
+      try {
+        final newFloor =
+            await ForumRepository.getInstance().loadFloorById(floorId);
+        if (newFloor != null && context.mounted) {
+          ref.read(floorsProvider.notifier).replaceFloor(newFloor);
+        }
+      } catch (_) {
+        // Ignore fetch errors (e.g. force-deleted floor).
+      }
+    }
+
     List<Widget> buildAdminMenu(BuildContext menuContext, OTFloor e) {
       return [
         PlatformContextMenuItem(
           onPressed: () async {
             if (await OTEditor.modifyReply(
                 context, e.hole_id, e.floor_id, e.content)) {
-              Noticing.showMaterialNotice(
-                  context, S.of(context).operation_successful);
+              if (context.mounted) {
+                Noticing.showMaterialNotice(
+                    context, S.of(context).operation_successful);
+              }
+              await refreshSingleFloor(e);
             }
           },
           isDestructive: true,
@@ -1062,8 +1314,11 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         PlatformContextMenuItem(
           onPressed: () async {
             if (await showAdminOperation(context, e)) {
-              Noticing.showMaterialNotice(
-                  context, S.of(context).operation_successful);
+              if (context.mounted) {
+                Noticing.showMaterialNotice(
+                    context, S.of(context).operation_successful);
+              }
+              await refreshSingleFloor(e);
             }
           },
           isDestructive: true,
@@ -1078,9 +1333,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             if (lock != null) {
               int? result = await ForumRepository.getInstance()
                   .adminLockHole(e.hole_id, lock);
-              if (result != null && result < 300 && mounted) {
-                Noticing.showMaterialNotice(
-                    context, S.of(context).operation_successful);
+              if (result != null && result < 300) {
+                reloadHoleMeta();
+                if (context.mounted) {
+                  Noticing.showMaterialNotice(
+                      context, S.of(context).operation_successful);
+                }
               }
             }
           },
@@ -1099,9 +1357,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                       .adminDeleteHole(e.hole_id)
                   : await ForumRepository.getInstance()
                       .adminUndeleteHole(e.hole_id);
-              if (result != null && result < 300 && mounted) {
-                Noticing.showMaterialNotice(
-                    context, S.of(context).operation_successful);
+              if (result != null && result < 300) {
+                reloadHoleMeta();
+                if (context.mounted) {
+                  Noticing.showMaterialNotice(
+                      context, S.of(context).operation_successful);
+                }
               }
             }
           },
@@ -1117,9 +1378,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             if (frozen != null) {
               int? result = await ForumRepository.getInstance()
                   .adminFrozeHole(e.hole_id, frozen);
-              if (result != null && result < 300 && mounted) {
-                Noticing.showMaterialNotice(
-                    context, S.of(context).operation_successful);
+              if (result != null && result < 300) {
+                reloadHoleMeta();
+                if (context.mounted) {
+                  Noticing.showMaterialNotice(
+                      context, S.of(context).operation_successful);
+                }
               }
             }
           },
@@ -1135,9 +1399,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             if (sens != null) {
               int? result = await ForumRepository.getInstance()
                   .adminSetAuditFloor(e.floor_id!, sens);
-              if (result != null && result < 300 && mounted) {
-                Noticing.showMaterialNotice(
-                    context, S.of(context).operation_successful);
+              if (result != null && result < 300) {
+                if (context.mounted) {
+                  Noticing.showMaterialNotice(
+                      context, S.of(context).operation_successful);
+                }
+                await refreshSingleFloor(e);
               }
             }
           },
@@ -1150,21 +1417,27 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             bool? confirmed = await Noticing.showConfirmationDialog(
                 context, S.of(context).are_you_sure_pin_unpin,
                 isConfirmDestructive: true);
-            if (confirmed != true || !mounted) return;
+            if (confirmed != true || !context.mounted) return;
 
-            ForumProvider provider = context.read<ForumProvider>();
+            final DivisionIdentifier currentDivId =
+                ref.read(currentDivisionProvider);
 
             // We are unable to trace that a floor opened in Homepage belongs to
             // which division originally, so we can only forbid pin/unpin operation
             // on Homepage until the server provides such support.
-            if (provider.currentDivisionId is! DivisionId) {
+            if (currentDivId is! DivisionId) {
               Noticing.showModalNotice(context,
                   message: "不允许从主页操作");
               return;
             }
 
-            int divisionId = provider.currentDivision!.division_id!;
-            List<int> pinned = provider.currentDivision!.pinned!
+            final OTDivision? currentDiv = ref
+                .read(forumDivisionsProvider)
+                .firstWhereOrNull((d) => d.division_id == currentDivId.id);
+            if (currentDiv == null) return;
+
+            int divisionId = currentDiv.division_id!;
+            List<int> pinned = currentDiv.pinned!
                 .map((hole) => hole.hole_id!)
                 .toList();
             if (pinned.contains(e.hole_id!)) {
@@ -1178,7 +1451,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               // refresh the division's pinned holes
               final _ = await ForumRepository.getInstance()
                   .loadSpecificDivision(DivisionId(divisionId), useCache: false);
-              if (mounted) {
+              if (context.mounted) {
                 Noticing.showMaterialNotice(
                     context, S.of(context).operation_successful);
               }
@@ -1196,17 +1469,20 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             }
             int? result = await ForumRepository.getInstance()
                 .adminAddSpecialTag(tag, e.floor_id);
-            if (result != null && result < 300 && mounted) {
-              Noticing.showMaterialNotice(
-                  context, S.of(context).operation_successful);
+            if (result != null && result < 300) {
+              if (context.mounted) {
+                Noticing.showMaterialNotice(
+                    context, S.of(context).operation_successful);
+              }
+              await refreshSingleFloor(e);
             }
           },
           menuContext: menuContext,
           child: Text(S.of(context).add_special_tag),
         ),
+        if (hole != null)
         PlatformContextMenuItem(
           onPressed: () async {
-            final hole = (_renderModel as Normal).hole;
             OTDivision selectedDivision = ForumRepository.getInstance()
                 .getDivisions()
                 .firstWhere(
@@ -1239,7 +1515,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                       ],
                     ),
                     onPointerUp: (PointerUpEvent details) async {
-                      if (context.read<ForumProvider>().isUserInitialized &&
+                      if (ref.read(forumIsUserInitializedProvider) &&
                           ForumRepository.getInstance()
                               .getDivisions()
                               .isNotEmpty) {
@@ -1292,9 +1568,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               int? result = await ForumRepository.getInstance()
                   .adminUpdateTagAndDivision(
                       newTagsList, hole.hole_id, selectedDivision.division_id);
-              if (result != null && result < 300 && mounted) {
-                Noticing.showMaterialNotice(
-                    context, S.of(context).operation_successful);
+              if (result != null && result < 300) {
+                reloadHoleMeta();
+                if (context.mounted) {
+                  Noticing.showMaterialNotice(
+                      context, S.of(context).operation_successful);
+                }
               }
             }
           },
@@ -1315,18 +1594,12 @@ class BBSPostDetailState extends State<BBSPostDetail> {
           onPressed: () async {
             if (await OTEditor.modifyReply(
                 context, e.hole_id, e.floor_id, e.content)) {
-              if (!mounted) return;
-              Noticing.showMaterialNotice(
-                  context, S.of(context).request_success);
-              ForumRepository.getInstance().invalidateFloorCache(e.floor_id!);
-              final newFloor = await ForumRepository.getInstance()
-                  .loadFloorById(e.floor_id!);
-              _listViewController.replaceDatumWith(e, newFloor!);
+              if (context.mounted) {
+                Noticing.showMaterialNotice(
+                    context, S.of(context).request_success);
+              }
+              await refreshSingleFloor(e);
             }
-            // await refreshListView();
-            // // Set duration to 0 to execute [jumpTo] to the top.
-            // await _listViewController.scrollToIndex(0, const Duration());
-            // await scrollDownToFloor(e);
           },
           child: Text(S.of(context).modify),
         ),
@@ -1341,14 +1614,15 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               if (!context.mounted) return;
               try {
                 await ForumRepository.getInstance().deleteFloor(e.floor_id!);
-                Noticing.showMaterialNotice(
-                    context, S.of(context).request_success);
-                ForumRepository.getInstance().invalidateFloorCache(e.floor_id!);
-                final newFloor = await ForumRepository.getInstance()
-                    .loadFloorById(e.floor_id!);
-                _listViewController.replaceDatumWith(e, newFloor!);
+                if (context.mounted) {
+                  Noticing.showMaterialNotice(
+                      context, S.of(context).request_success);
+                }
+                await refreshSingleFloor(e);
               } catch (e, st) {
-                Noticing.showErrorDialog(context, e, trace: st);
+                if (context.mounted) {
+                  Noticing.showErrorDialog(context, e, trace: st);
+                }
               }
             }
           },
@@ -1362,7 +1636,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
           child: Text(postTimeStr),
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: postTimeStr));
-            if (mounted && menuContext.mounted) {
+            if (context.mounted && menuContext.mounted) {
               Noticing.showMaterialNotice(
                   context, S.of(menuContext).copy_success);
             }
@@ -1378,7 +1652,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
           child: Text(S.of(menuContext).copy),
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: renderText(e.filteredContent!, '', '', '')));
-            if (mounted && menuContext.mounted) {
+            if (context.mounted && menuContext.mounted) {
               Noticing.showMaterialNotice(
                   context, S.of(menuContext).copy_success);
             }
@@ -1387,7 +1661,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         menuContext: menuContext,
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: '##${e.floor_id}'));
-          if (mounted) {
+          if (context.mounted) {
             Noticing.showMaterialNotice(
                 context, S.of(context).copy_floor_id_success);
           }
@@ -1397,8 +1671,8 @@ class BBSPostDetailState extends State<BBSPostDetail> {
       PlatformContextMenuItem(
         menuContext: menuContext,
         onPressed: () async {
-          if (await _shareFloorAsText(e, index)) {
-            if (mounted) {
+          if (await _shareFloorAsText(context, e, index)) {
+            if (context.mounted) {
               Noticing.showMaterialNotice(
                   context, S.of(context).shareFloorSuccess);
             }
@@ -1406,18 +1680,14 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         },
         child: Text(S.of(context).share_floor),
       ),
-      if (_renderModel
-          case Normal(selectedPerson: var selectedPerson, hole: _)) ...[
+      if (hole != null) ...[
         PlatformContextMenuItem(
           menuContext: menuContext,
           onPressed: () async {
-            setState(() {
-              var model = _renderModel as Normal;
-              model.selectedPerson =
-                  model.selectedPerson != null ? null : e.anonyname;
-            });
+            selectedPerson.value =
+                selectedPerson.value != null ? null : e.anonyname;
           },
-          child: Text(selectedPerson != null
+          child: Text(selectedPerson.value != null
               ? S.of(context).show_all_replies
               : S.of(context).show_this_person),
         ),
@@ -1427,14 +1697,14 @@ class BBSPostDetailState extends State<BBSPostDetail> {
         isDestructive: true,
         onPressed: () async {
           if (await OTEditor.reportPost(context, e.floor_id)) {
-            if (!mounted) return;
+            if (!context.mounted) return;
             Noticing.showMaterialNotice(context, S.of(context).report_success);
           }
         },
         child: Text(S.of(menuContext).report),
       ),
 
-      if (ForumRepository.getInstance().isAdmin) ...[
+      if (ref.read(forumIsAdminProvider)) ...[
         PlatformContextMenuItem(
           onPressed: () => showPlatformModalSheet(
               context: context,
@@ -1454,22 +1724,42 @@ class BBSPostDetailState extends State<BBSPostDetail> {
     return menu;
   }
 
-  List<Widget> _buildMultiSelectContextMenu(BuildContext menuContext) {
-    Future<void> multiExecution(List<OTFloor> floorsList,
-        Future<int?> Function(OTFloor floors) action) async {
-      final floors = floorsList.toList();
-      List<int?> results = await Future.wait(floors.map(action));
+  List<Widget> _buildMultiSelectContextMenu(
+    BuildContext context,
+    BuildContext menuContext,
+    WidgetRef ref, {
+    required HoleFloorsProvider floorsProvider,
+    required ValueNotifier<Set<int>> selectedFloors,
+  }) {
+    Future<void> multiExecution(
+      Set<int> floorIds,
+      Future<int?> Function(int floorId) action,
+    ) async {
+      final ids = floorIds.toList();
+      List<int?> results = await Future.wait(ids.map(action));
 
       List<int> successIds = [];
       List<int> failedIds = [];
       results.forEachIndexed((index, result) {
         if (result != null && result < 300) {
-          successIds.add(floors[index].floor_id!);
+          successIds.add(ids[index]);
         } else {
-          failedIds.add(floors[index].floor_id!);
+          failedIds.add(ids[index]);
         }
       });
-      if (mounted) {
+      if (successIds.isNotEmpty) {
+        for (final id in successIds) {
+          ForumRepository.getInstance().invalidateFloorCache(id);
+        }
+        if (context.mounted) {
+          selectedFloors.value = const <int>{};
+          unawaited(ref
+              .read(floorsProvider.notifier)
+              .refresh()
+              .catchError((_) {}));
+        }
+      }
+      if (context.mounted) {
         Noticing.showMaterialNotice(context,
             "${S.of(context).operation_successful}\nOK ($successIds), Failed ($failedIds)");
       }
@@ -1483,12 +1773,13 @@ class BBSPostDetailState extends State<BBSPostDetail> {
                     context, S.of(context).are_you_sure,
                     isConfirmDestructive: true) ==
                 true) {
+              if (!context.mounted) return;
               final reason = await Noticing.showInputDialog(
                   context, S.of(context).input_reason);
               await multiExecution(
-                  _selectedFloors,
-                  (floor) async => await ForumRepository.getInstance()
-                      .adminDeleteFloor(floor.floor_id, reason));
+                  selectedFloors.value,
+                  (floorId) async => await ForumRepository.getInstance()
+                      .adminDeleteFloor(floorId, reason));
             }
           },
           isDestructive: true,
@@ -1503,9 +1794,9 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               return; // Note: don't return if tag is empty string, because user may want to clear the special tag with this
             }
             await multiExecution(
-                _selectedFloors,
-                (floor) async => await ForumRepository.getInstance()
-                    .adminAddSpecialTag(tag, floor.floor_id));
+                selectedFloors.value,
+                (floorId) async => await ForumRepository.getInstance()
+                    .adminAddSpecialTag(tag, floorId));
           },
           menuContext: menuContext,
           child: Text(S.of(context).add_special_tag),
@@ -1518,10 +1809,10 @@ class BBSPostDetailState extends State<BBSPostDetail> {
               return; // Note: don't return if tag is empty string, because user may want to clear the special tag with this
             }
             await multiExecution(
-                _selectedFloors,
-                (floor) async => await ForumRepository.getInstance()
+                selectedFloors.value,
+                (floorId) async => await ForumRepository.getInstance()
                     .adminFoldFloor(
-                        reason.isEmpty ? [] : [reason], floor.floor_id));
+                        reason.isEmpty ? [] : [reason], floorId));
           },
           menuContext: menuContext,
           child: Text(S.of(context).fold_floor),
@@ -1530,7 +1821,7 @@ class BBSPostDetailState extends State<BBSPostDetail> {
     }
 
     List<Widget> menu = [
-      if (ForumRepository.getInstance().isAdmin) ...[
+      if (ref.read(forumIsAdminProvider)) ...[
         PlatformContextMenuItem(
           onPressed: () => showPlatformModalSheet(
               context: context,
@@ -1550,128 +1841,122 @@ class BBSPostDetailState extends State<BBSPostDetail> {
     return menu;
   }
 
-  Widget _getListItems(BuildContext context, ListProvider<OTFloor> dataProvider,
-      int index, OTFloor floor,
-      {bool isNested = false}) {
-    if (_renderModel case Normal(selectedPerson: var selectedPerson, hole: _)) {
-      if (selectedPerson != null && floor.anonyname != selectedPerson) {
-        return const SizedBox.shrink();
-      }
-    }
-    if (!_filterQuery.matchesFloor(floor)) {
-      return const SizedBox.shrink();
-    }
+  Widget _buildListItem(
+    BuildContext context,
+    WidgetRef ref,
+    int index,
+    OTFloor floor, {
+    required HoleFloorsProvider floorsProvider,
+    required OTHole? hole,
+    required bool hasBackgroundImage,
+    required ValueNotifier<String?> selectedPerson,
+    required ValueNotifier<bool> multiSelectMode,
+    required ValueNotifier<Set<int>> selectedFloors,
+    required ({int floorId, int seq})? highlight,
+    required Future<void> Function() afterReply,
+  }) {
+    final mode = ref.read(floorsProvider.notifier).mode;
 
     Future<List<ImageUrlInfo>?> loadPageImage(
         BuildContext pageContext, int pageIndex) async {
-      List<OTFloor>? result = switch (_renderModel) {
-        Normal(hole: var hole) => await ForumRepository.getInstance()
-            .loadFloors(hole,
-                offset: pageIndex * Constant.POST_COUNT_PER_PAGE),
-        Search(keyword: var searchKeyword, :final dateRange, :final accurate) =>
-          await ForumRepository.getInstance().loadSearchResults(searchKeyword,
-              startFloor: pageIndex * Constant.POST_COUNT_PER_PAGE,
-              dateRange: dateRange,
-              accurate: accurate),
-        MyReplies() => (await ForumRepository.getInstance().loadUserFloors(
-            startFloor: pageIndex * Constant.POST_COUNT_PER_PAGE)),
-        ViewHistory() => (await ForumRepository.getInstance().loadHolesById(
-                    SettingsProvider.getInstance()
-                        .viewHistory
-                        .skip(_listViewController.length())) ??
-                [])
-            .map((hole) => hole.floors!.first_floor!)
-            .toList(),
-        PunishmentHistory() =>
-          (await ForumRepository.getInstance().getPunishmentHistory())
-              ?.map((e) => e.floor!)
-              .toList(),
-      };
-
-      if (result == null || result.isEmpty) {
-        return null;
-      } else {
-        List<ImageUrlInfo> imageList = [];
-        for (var floor in result) {
-          if (floor.content == null) continue;
-          imageList.addAll(extractAllImagesInFloor(floor.content!));
-        }
-        return imageList;
-      }
+      final slice = await _fetchHoleDetailSlice(
+        mode,
+        offset: pageIndex * Constant.POST_COUNT_PER_PAGE,
+        viewHistorySnapshot:
+            ref.read(floorsProvider.notifier).viewHistorySnapshot,
+      );
+      return slice.items.isEmpty ? null : extractAllImages(slice.items);
     }
 
     final floorWidget = OTFloorWidget(
-      hasBackgroundImage: _backgroundImage != null,
+      hasBackgroundImage: hasBackgroundImage,
       floor: floor,
-      index: _renderModel is Normal ? index : null,
-      isInMention: isNested,
-      parentHole: switch (_renderModel) {
-        Normal(hole: var hole) => hole,
-        _ => null,
+      index: mode is NormalHoleMode ? index : null,
+      parentHole: hole,
+      onFloorUpdated: (updated) {
+        if (context.mounted) {
+          ref.read(floorsProvider.notifier).replaceFloor(updated);
+        }
       },
       onLongPress: () async {
         showPlatformModalSheet(
             context: context,
-            builder: (BuildContext context) => PlatformContextMenu(
-                actions: _multiSelectMode
-                    ? _buildMultiSelectContextMenu(context)
-                    : _buildContextMenu(context, floor, index),
+            builder: (BuildContext sheetContext) => PlatformContextMenu(
+                actions: multiSelectMode.value
+                    ? _buildMultiSelectContextMenu(
+                        context,
+                        sheetContext,
+                        ref,
+                        floorsProvider: floorsProvider,
+                        selectedFloors: selectedFloors,
+                      )
+                    : _buildContextMenu(
+                        context,
+                        sheetContext,
+                        ref,
+                        floor,
+                        index,
+                        floorsProvider: floorsProvider,
+                        hole: hole,
+                        selectedPerson: selectedPerson,
+                      ),
                 cancelButton: CupertinoActionSheetAction(
-                  child: Text(S.of(context).cancel),
-                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(S.of(sheetContext).cancel),
+                  onPressed: () => Navigator.of(sheetContext).pop(),
                 )));
       },
-      onTap: _multiSelectMode
+      onTap: multiSelectMode.value
           ? () {
               // If we are in multi-select mode, we should (un)select the floor.
-              setState(() {
-                if (_selectedFloors.contains(floor)) {
-                  _selectedFloors.remove(floor);
-                } else if (floor.floor_id != null) {
-                  _selectedFloors.add(floor);
-                }
-              });
+              final floorId = floor.floor_id;
+              if (floorId == null) return;
+              final next = Set<int>.of(selectedFloors.value);
+              if (!next.remove(floorId)) {
+                next.add(floorId);
+              }
+              selectedFloors.value = next;
             }
           : () async {
-              switch (_renderModel) {
-                case Normal(hole: var hole):
-                  int? replyId;
-                  // Set the replyId to null when tapping on the first reply.
-                  if (hole.floors?.first_floor?.floor_id != floor.floor_id) {
-                    replyId = floor.floor_id;
-                    ForumRepository.getInstance().cacheFloor(floor);
-                  }
-                  if (await OTEditor.createNewReply(
-                      context, hole.hole_id, replyId)) {
-                    await refreshListView(scrollToEnd: true);
-                  }
-                  break;
-                default:
-                  await OTFloorMentionWidget.jumpToFloorInNewPage(
-                      context, floor);
+              if (hole != null) {
+                int? replyId;
+                // Set the replyId to null when tapping on the first reply.
+                if (hole.floors?.first_floor?.floor_id != floor.floor_id) {
+                  replyId = floor.floor_id;
+                  ForumRepository.getInstance().cacheFloor(floor);
+                }
+                if (await OTEditor.createNewReply(
+                    context, hole.hole_id, replyId)) {
+                  await afterReply();
+                }
+              } else {
+                await OTFloorMentionWidget.jumpToFloorInNewPage(
+                    context, floor);
               }
             },
       onTapImage: (String? url, Object heroTag) {
-        final int length = _listViewController.length();
+        final loaded = ref.read(floorsProvider).value?.items ?? const <OTFloor>[];
+        final int length = loaded.length;
         smartNavigatorPush(context, '/image/detail', arguments: {
           'preview_url': url,
           'hd_url':
               ForumRepository.getInstance().extractHighDefinitionImageUrl(url!),
           'hero_tag': heroTag,
-          'image_list': extractAllImages(),
+          'image_list': extractAllImages(loaded),
           'loader': loadPageImage,
           'last_page': length % Constant.POST_COUNT_PER_PAGE == 0
               ? (length ~/ Constant.POST_COUNT_PER_PAGE - 1)
               : length ~/ Constant.POST_COUNT_PER_PAGE
         });
       },
-      searchKeyWord: switch (_renderModel) {
-        Search(keyword: var keyword) => keyword,
+      searchKeyWord: switch (mode) {
+        SearchFloorMode(:final keyword) => keyword,
         _ => null,
       },
     );
 
-    if (_multiSelectMode && _selectedFloors.contains(floor)) {
+    if (multiSelectMode.value &&
+        floor.floor_id != null &&
+        selectedFloors.value.contains(floor.floor_id)) {
       return Stack(
         children: [
           floorWidget,
@@ -1699,9 +1984,11 @@ class BBSPostDetailState extends State<BBSPostDetail> {
           )
         ],
       );
-    } else if (_highlightFloorId != null &&
-        floor.floor_id == _highlightFloorId) {
-      return _HighlightFadeWrapper(child: floorWidget);
+    } else if (highlight != null && floor.floor_id == highlight.floorId) {
+      return _HighlightFadeWrapper(
+        key: ValueKey(highlight.seq),
+        child: floorWidget,
+      );
     } else {
       return floorWidget;
     }
@@ -1715,11 +2002,9 @@ class BBSPostDetailState extends State<BBSPostDetail> {
             .extractHighDefinitionImageUrl(e.group(1)!)));
   }
 
-  List<ImageUrlInfo> extractAllImages() {
+  List<ImageUrlInfo> extractAllImages(List<OTFloor> floors) {
     List<ImageUrlInfo> imageList = [];
-    final int length = _listViewController.length();
-    for (int i = 0; i < length; i++) {
-      var floor = _listViewController.getElementAt(i);
+    for (final floor in floors) {
       if (floor.content == null) continue;
       imageList.addAll(extractAllImagesInFloor(floor.content!));
     }
@@ -1748,45 +2033,127 @@ StatelessWidget smartRender(
   );
 }
 
-sealed class RenderModel {}
+/// Renders the subscribe toggle button with its live count for [fallbackHole],
+/// optimistically updating [holeMetaProvider] alongside
+/// [forumSubscribedIdsProvider] and rolling back on error.
+class _SubscribeToggleButton extends ConsumerWidget {
+  final OTHole fallbackHole;
 
-class Normal extends RenderModel {
-  OTHole hole;
-  bool? isFavored, isSubscribed;
-  String? selectedPerson;
+  const _SubscribeToggleButton({required this.fallbackHole});
 
-  Normal(this.hole);
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final holeId = fallbackHole.hole_id!;
+    final hole = ref.watch(holeMetaProvider(holeId)) ?? fallbackHole;
+    final activeAsync = ref.watch(forumSubscribedIdsProvider
+        .select((a) => a.whenData((s) => s.contains(holeId))));
+    final active = activeAsync.value ?? false;
 
-  Future<bool> isHoleFavorite() async {
-    if (isFavored != null) return isFavored!;
-    final List<int>? favorites =
-        await (ForumRepository.getInstance().getFavoriteHoleId());
-    isFavored = favorites!.any((elementId) => elementId == hole.hole_id);
-    return isFavored!;
-  }
+    return PlatformIconButton(
+      padding: EdgeInsets.zero,
+      icon: activeAsync.hasError
+          ? Icon(
+              PlatformIcons(context).error,
+              color: Theme.of(context).colorScheme.error,
+            )
+          : IconWithNumberTextButton(
+              icon: active
+                  ? (PlatformX.isMaterial(context)
+                      ? Icons.visibility
+                      : CupertinoIcons.eye)
+                  : (PlatformX.isMaterial(context)
+                      ? Icons.visibility_off
+                      : CupertinoIcons.eye_slash),
+              text: "${hole.subscription_count}",
+            ),
+      onPressed: () async {
+        final currentlyActive = activeAsync.value;
+        if (currentlyActive == null) return;
+        final delta = currentlyActive ? -1 : 1;
+        void adjustCount(int d) {
+          ref.read(holeMetaProvider(holeId).notifier).patch(
+                fallbackHole,
+                (h) => h.subscription_count == null
+                    ? h
+                    : h.copyWith(subscription_count: h.subscription_count! + d),
+              );
+        }
 
-  Future<bool> isHoleSubscribed() async {
-    if (isSubscribed != null) return isSubscribed!;
-    final List<int>? subscriptions =
-        await (ForumRepository.getInstance().getSubscribedHoleId());
-    isSubscribed = subscriptions!.any((elementId) => elementId == hole.hole_id);
-    return isSubscribed!;
+        adjustCount(delta);
+        try {
+          await ref.read(forumSubscribedIdsProvider.notifier).toggle(holeId);
+        } catch (error) {
+          adjustCount(-delta);
+          if (context.mounted) {
+            Noticing.showNotice(context, error.toString(),
+                title: S.of(context).operation_failed, useSnackBar: false);
+          }
+        }
+      },
+    );
   }
 }
 
-class Search extends RenderModel {
-  String keyword;
-  (DateTime? start, DateTime? end) dateRange;
-  bool accurate;
+/// Renders the favorite toggle button with its live count for [fallbackHole],
+/// optimistically updating [holeMetaProvider] alongside
+/// [forumFavoriteIdsProvider] and rolling back on error.
+class _FavoriteToggleButton extends ConsumerWidget {
+  final OTHole fallbackHole;
 
-  Search(this.keyword, this.dateRange, this.accurate);
+  const _FavoriteToggleButton({required this.fallbackHole});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final holeId = fallbackHole.hole_id!;
+    final hole = ref.watch(holeMetaProvider(holeId)) ?? fallbackHole;
+    final activeAsync = ref.watch(forumFavoriteIdsProvider
+        .select((a) => a.whenData((s) => s.contains(holeId))));
+    final active = activeAsync.value ?? false;
+
+    return PlatformIconButton(
+      padding: EdgeInsets.zero,
+      icon: activeAsync.hasError
+          ? Icon(
+              PlatformIcons(context).error,
+              color: Theme.of(context).colorScheme.error,
+            )
+          : IconWithNumberTextButton(
+              icon: active
+                  ? (PlatformX.isMaterial(context)
+                      ? Icons.star
+                      : CupertinoIcons.star_fill)
+                  : (PlatformX.isMaterial(context)
+                      ? Icons.star_outline
+                      : CupertinoIcons.star),
+              text: "${hole.favorite_count}",
+            ),
+      onPressed: () async {
+        final currentlyActive = activeAsync.value;
+        if (currentlyActive == null) return;
+        final delta = currentlyActive ? -1 : 1;
+        void adjustCount(int d) {
+          ref.read(holeMetaProvider(holeId).notifier).patch(
+                fallbackHole,
+                (h) => h.favorite_count == null
+                    ? h
+                    : h.copyWith(favorite_count: h.favorite_count! + d),
+              );
+        }
+
+        adjustCount(delta);
+        try {
+          await ref.read(forumFavoriteIdsProvider.notifier).toggle(holeId);
+        } catch (error) {
+          adjustCount(-delta);
+          if (context.mounted) {
+            Noticing.showNotice(context, error.toString(),
+                title: S.of(context).operation_failed, useSnackBar: false);
+          }
+        }
+      },
+    );
+  }
 }
-
-class MyReplies extends RenderModel {}
-
-class ViewHistory extends RenderModel {}
-
-class PunishmentHistory extends RenderModel {}
 
 class IconWithNumberTextButton extends StatelessWidget {
   final IconData icon;
@@ -1805,50 +2172,25 @@ class IconWithNumberTextButton extends StatelessWidget {
       );
 }
 
-class _HighlightFadeWrapper extends StatefulWidget {
+class _HighlightFadeWrapper extends StatelessWidget {
   final Widget child;
 
-  const _HighlightFadeWrapper({required this.child});
-
-  @override
-  State<_HighlightFadeWrapper> createState() => _HighlightFadeWrapperState();
-}
-
-class _HighlightFadeWrapperState extends State<_HighlightFadeWrapper>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1500),
-    )..forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+  const _HighlightFadeWrapper({super.key, required this.child});
 
   @override
   Widget build(BuildContext context) {
+    final highlightColor = Theme.of(context).colorScheme.primary;
     return Stack(
       children: [
-        widget.child,
+        child,
         Positioned.fill(
           child: IgnorePointer(
-            child: FadeTransition(
-              opacity: Tween<double>(begin: 1.0, end: 0.0).animate(
-                CurvedAnimation(parent: _controller, curve: Curves.easeOut),
-              ),
-              child: Container(
-                color: Theme.of(context)
-                    .colorScheme
-                    .primary
-                    .withValues(alpha: 0.35),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 1.0, end: 0.0),
+              duration: const Duration(milliseconds: 1500),
+              curve: Curves.easeOut,
+              builder: (context, opacity, _) => Container(
+                color: highlightColor.withValues(alpha: 0.35 * opacity),
               ),
             ),
           ),

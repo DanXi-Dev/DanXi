@@ -77,8 +77,6 @@ void sendFduholeTokenToWatch(String? token) {
 }
 
 GlobalKey<NavigatorState> detailNavigatorKey = GlobalKey();
-GlobalKey<ForumSubpageState> forumPageKey = GlobalKey();
-GlobalKey<DankeSubPageState> dankePageKey = GlobalKey();
 GlobalKey<HomeSubpageState> dashboardPageKey = GlobalKey();
 GlobalKey<TimetableSubPageState> timetablePageKey = GlobalKey();
 const QuickActions quickActions = QuickActions();
@@ -146,8 +144,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (info != null)
         HomeSubpage(key: dashboardPageKey),
       if (!SettingsProvider.getInstance().hideHole)
-        ForumSubpage(key: forumPageKey),
-      DankeSubPage(key: dankePageKey),
+        const ForumSubpage(),
+      const DankeSubPage(),
       // Don't show Timetable in visitor mode
       if (info != null)
         TimetableSubPage(key: timetablePageKey),
@@ -806,7 +804,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       .onViewStateChanged(context, SubpageViewState.VISIBLE);
                   _pageIndex.value = index;
                 } else {
-                  _subpage[index].onDoubleTapOnTab();
+                  _subpage[index].onDoubleTapOnTab(context);
                 }
               },
             ),

@@ -131,7 +131,7 @@ Future<void> main() async {
   // This is the entrypoint of a simple Flutter app.
   // runApp() is a function that takes a [Widget] and makes it the root
   // of the widget tree.
-  runApp(riverpod.ProviderScope(child: const DanxiApp()));
+  runApp(const DanxiApp());
 }
 
 class TouchMouseScrollBehavior extends MaterialScrollBehavior {
@@ -367,13 +367,15 @@ class DanxiApp extends StatelessWidget {
     //
     // You can call FlutterApp.restartApp() to refresh the app.
     return Phoenix(
-      // Wrap the app with a global state management provider. As the name
-      // suggests, it groups multiple providers.
-      child: MultiProvider(providers: [
-        ChangeNotifierProvider.value(value: SettingsProvider.getInstance()),
-        ChangeNotifierProvider(create: (_) => NotificationProvider()),
-        ChangeNotifierProvider.value(value: fduHoleProvider)
-      ], child: mainApp),
+      child: riverpod.ProviderScope(
+        // Wrap the app with a global state management provider. As the name
+        // suggests, it groups multiple providers.
+        child: MultiProvider(providers: [
+          ChangeNotifierProvider.value(value: SettingsProvider.getInstance()),
+          ChangeNotifierProvider(create: (_) => NotificationProvider()),
+          ChangeNotifierProvider.value(value: fduHoleProvider)
+        ], child: mainApp),
+      ),
     );
   }
 }

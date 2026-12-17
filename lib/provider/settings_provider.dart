@@ -528,6 +528,7 @@ class SettingsProvider with ChangeNotifier {
     preferences!.remove(KEY_FORUM_SORTORDER);
     preferences!.remove(KEY_HIDE_FORUM);
     preferences!.remove(KEY_HIDDEN_TAGS);
+    notifyListeners();
   }
 
   //Debug Mode
