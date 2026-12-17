@@ -254,3 +254,67 @@ class _PostFilterBarState extends State<PostFilterBar> {
     return SafeArea(bottom: false, child: bar);
   }
 }
+
+/// AppBar button that opens or closes a [PostFilterBar] backed by [query].
+class PostFilterToggleButton extends StatelessWidget {
+  final ValueNotifier<PostFilterQuery?> query;
+
+  const PostFilterToggleButton({super.key, required this.query});
+
+  @override
+  Widget build(BuildContext context) {
+    final isOpen = query.value != null;
+    return PlatformIconButton(
+      padding: EdgeInsets.zero,
+      icon: Icon(
+        PlatformX.isMaterial(context)
+            ? (isOpen ? Icons.search_off : Icons.search)
+            : (isOpen ? CupertinoIcons.xmark_circle : CupertinoIcons.search),
+      ),
+      onPressed: () =>
+          query.value = isOpen ? null : const PostFilterQuery.empty(),
+    );
+  }
+}
+
+/// Wraps [child] with a collapsible [PostFilterBar] driven by [query].
+///
+/// The bar is shown whenever [query] holds a non-null [PostFilterQuery];
+/// closing it resets [query] back to `null`.
+class PostFilterBody extends StatelessWidget {
+  final ValueNotifier<PostFilterQuery?> query;
+  final bool isLoading;
+  final Widget child;
+
+  const PostFilterBody({
+    super.key,
+    required this.query,
+    this.isLoading = false,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = query.value;
+    final removeTop = active != null && PlatformX.isCupertino(context);
+    return Column(
+      children: [
+        if (active != null)
+          PostFilterBar(
+            query: active,
+            onChanged: (next) => query.value = next,
+            onClose: () => query.value = null,
+            isLoading: isLoading,
+            topSafeArea: PlatformX.isCupertino(context),
+          ),
+        Expanded(
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: removeTop,
+            child: child,
+          ),
+        ),
+      ],
+    );
+  }
+}

@@ -865,42 +865,15 @@ class _ForumFeedView extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // 1. Derive feed mode, local hook state, and session/UI subscriptions.
-    final initialMode = ForumFeedMode.fromArguments(arguments);
-    final editedTags = useState<List<String>?>(null);
-    final mode = switch ((initialMode, editedTags.value)) {
-      (
-        TagFeed(:final createdAfter, :final createdBefore),
-        final List<String> nextTags
-      ) =>
-        TagFeed(
-          List<String>.unmodifiable(nextTags),
-          createdAfter: createdAfter,
-          createdBefore: createdBefore,
-        ),
-      _ => initialMode,
-    };
+    final initialMode = useMemoized(
+      () => ForumFeedMode.fromArguments(arguments),
+      [arguments],
+    );
+    final modeState = useState(initialMode);
+    final mode = modeState.value;
     final refreshIndicatorKey = useMemoized(GlobalKey<RefreshIndicatorState>.new);
     final bannerRevision = useState(0);
-    final filterShown = useState(false);
-    final filterQuery = useState(const PostFilterQuery.empty());
-
-    void toggleFilter() {
-      filterShown.value = !filterShown.value;
-      if (!filterShown.value) {
-        filterQuery.value = const PostFilterQuery.empty();
-      }
-    }
-
-    Widget buildFilterToggleButton(BuildContext buttonContext) =>
-        PlatformIconButton(
-          padding: EdgeInsets.zero,
-          icon: Icon(PlatformX.isMaterial(buttonContext)
-              ? (filterShown.value ? Icons.search_off : Icons.search)
-              : (filterShown.value
-                  ? CupertinoIcons.xmark_circle
-                  : CupertinoIcons.search)),
-          onPressed: toggleFilter,
-        );
+    final filterQuery = useState<PostFilterQuery?>(null);
 
     final sessionAsync = ref.watch(forumSessionProvider);
     final backgroundImage = ref.watch(forumBackgroundImageProvider);
@@ -1009,8 +982,20 @@ class _ForumFeedView extends HookConsumerWidget {
             _ => null,
           };
 
+          // Apply the in-page filter (if active).
+          final activeFilter = filterQuery.value;
+          final displayedPageAsync = visibleFeedAsync.whenData(
+            (feed) => activeFilter != null && activeFilter.isActive
+                ? feed.page.copyWith(
+                    items: List<OTHole>.unmodifiable(
+                      feed.page.items.where(activeFilter.matchesHole),
+                    ),
+                  )
+                : feed.page,
+          );
+
           final Widget listView = PagedListViewV2<OTHole>(
-            asyncState: visibleFeedAsync.whenData((feed) => feed.page),
+            asyncState: displayedPageAsync,
             scrollController: PrimaryScrollController.of(bodyContext),
             refreshIndicatorKey: refreshIndicatorKey,
             withScrollbar: true,
@@ -1046,15 +1031,12 @@ class _ForumFeedView extends HookConsumerWidget {
               } catch (_) {}
             },
             onRetryInitial: () => ref.invalidate(forumFeedProvider(mode)),
-            itemBuilder: (_, index, hole) => !filterQuery.value.matchesHole(hole)
-                ? const SizedBox.shrink()
-                : OTHoleWidget(
-                    postElement: hole,
-                    translucent: backgroundImage != null,
-                    isPinned: false,
-                    isFolded:
-                        hole.is_folded && foldBehavior == FoldBehavior.FOLD,
-                  ),
+            itemBuilder: (_, index, hole) => OTHoleWidget(
+              postElement: hole,
+              translucent: backgroundImage != null,
+              isPinned: false,
+              isFolded: hole.is_folded && foldBehavior == FoldBehavior.FOLD,
+            ),
             endWidget: Center(
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 16),
@@ -1107,25 +1089,7 @@ class _ForumFeedView extends HookConsumerWidget {
                         confirmContext, confirmDismissMessage,
                         isConfirmDestructive: true),
           );
-          bodyChild = Column(
-            children: [
-              if (filterShown.value)
-                PostFilterBar(
-                  query: filterQuery.value,
-                  onChanged: (query) => filterQuery.value = query,
-                  onClose: toggleFilter,
-                  topSafeArea: PlatformX.isCupertino(bodyContext),
-                ),
-              Expanded(
-                child: MediaQuery.removePadding(
-                  context: bodyContext,
-                  removeTop:
-                      filterShown.value && PlatformX.isCupertino(bodyContext),
-                  child: listView,
-                ),
-              ),
-            ],
-          );
+          bodyChild = PostFilterBody(query: filterQuery, child: listView);
       }
 
       return Container(
@@ -1147,16 +1111,16 @@ class _ForumFeedView extends HookConsumerWidget {
     final (Widget title, List<Widget>? trailingActions) = switch (mode) {
       FavoritesFeed() => (
           Text(S.of(context).favorites),
-          [buildFilterToggleButton(context)],
+          [PostFilterToggleButton(query: filterQuery)],
         ),
       SubscriptionsFeed() => (
           Text(S.of(context).subscriptions),
-          [buildFilterToggleButton(context)],
+          [PostFilterToggleButton(query: filterQuery)],
         ),
-      TagFeed(:final tags) => (
+      TagFeed(:final tags, :final createdAfter, :final createdBefore) => (
           Text(S.of(context).filtering_by_tags(tags.join(", "))),
           [
-            buildFilterToggleButton(context),
+            PostFilterToggleButton(query: filterQuery),
             PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(PlatformX.isMaterial(context)
@@ -1172,13 +1136,18 @@ class _ForumFeedView extends HookConsumerWidget {
                   Navigator.pop(context);
                   return;
                 }
-                if (const ListEquality<String>().equals(selectedTags, tags)) {
+                final nextMode = TagFeed(
+                  List<String>.unmodifiable(selectedTags),
+                  createdAfter: createdAfter,
+                  createdBefore: createdBefore,
+                );
+                if (nextMode == mode) {
                   unawaited(ref
                       .read(forumFeedProvider(mode).notifier)
                       .refresh()
                       .catchError((_) {}));
                 } else {
-                  editedTags.value = selectedTags;
+                  modeState.value = nextMode;
                 }
               },
             ),
@@ -1187,7 +1156,7 @@ class _ForumFeedView extends HookConsumerWidget {
       MyPostsFeed() => (
           Text(S.of(context).list_my_posts),
           [
-            buildFilterToggleButton(context),
+            PostFilterToggleButton(query: filterQuery),
             PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(Icons.restore_page),

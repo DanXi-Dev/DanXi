@@ -676,9 +676,11 @@ class BBSPostDetail extends HookConsumerWidget {
     final highlightSeq = useRef(0);
     final highlightTimer = useRef<Timer?>(null);
     final isOpeningSummary = useState(false);
-    final filterShown = useState(false);
-    final filterQuery = useState(const PostFilterQuery.empty());
-    final isFilterLoadingAll = useState(false);
+    final filterQuery = useState<PostFilterQuery?>(null);
+    final filterLoadAllFuture = useState<Future<List<OTFloor>>?>(null);
+    final isFilterLoadingAll =
+        useFuture(filterLoadAllFuture.value).connectionState ==
+            ConnectionState.waiting;
     final listController = useMemoized(ListController.new);
     useEffect(() => listController.dispose, [listController]);
 
@@ -693,6 +695,22 @@ class BBSPostDetail extends HookConsumerWidget {
       highlightTimer.value = Timer(const Duration(milliseconds: 1500), () {
         if (context.mounted) highlightState.value = null;
       });
+    }
+
+    bool isFloorVisible(OTFloor floor) {
+      if (mode is MyRepliesMode && hiddenMyReplies.contains(floor.floor_id)) {
+        return false;
+      }
+      if (mode is NormalHoleMode &&
+          selectedPerson.value != null &&
+          floor.anonyname != selectedPerson.value) {
+        return false;
+      }
+      final query = filterQuery.value;
+      if (query != null && query.isActive && !query.matchesFloor(floor)) {
+        return false;
+      }
+      return true;
     }
 
     int indexOfFloor(List<OTFloor> items, OTFloor target) =>
@@ -719,17 +737,21 @@ class BBSPostDetail extends HookConsumerWidget {
       );
     }
 
-    Future<void> scrollToFloor(List<OTFloor> items, OTFloor target) =>
-        animateToIndex(indexOfFloor(items, target));
+    Future<void> scrollToFloor(List<OTFloor> allFloors, OTFloor target) =>
+        animateToIndex(
+          indexOfFloor(allFloors.where(isFloorVisible).toList(), target),
+        );
 
     Future<void> loadAllAndScrollToEnd({bool forceRefresh = false}) async {
       try {
         final allFloors = await ref
             .read(floorsProvider.notifier)
             .ensureAllLoaded(forceRefresh: forceRefresh);
-        if (allFloors.isEmpty || !context.mounted) return;
-        // Align the last floor to the bottom edge (alignment: 1).
-        await animateToIndex(allFloors.length - 1, alignment: 1);
+        if (!context.mounted) return;
+        final visibleCount = allFloors.where(isFloorVisible).length;
+        if (visibleCount == 0) return;
+        // Align the last visible floor to the bottom edge (alignment: 1).
+        await animateToIndex(visibleCount - 1, alignment: 1);
       } catch (_) {
         // we don't care if we failed to scroll to the end.
       }
@@ -756,10 +778,13 @@ class BBSPostDetail extends HookConsumerWidget {
         await Future.delayed(const Duration(milliseconds: 350));
       }
       if (!context.mounted) return;
-      // Clear "only this person" filter if it would hide the target floor.
+      // Clear "only this person" or local filter if it would hide the target floor.
       if (selectedPerson.value != null &&
           selectedPerson.value != floor.anonyname) {
         selectedPerson.value = null;
+      }
+      if (filterQuery.value != null && !filterQuery.value!.matchesFloor(floor)) {
+        filterQuery.value = null;
       }
       // Fast path: if the target floor is already in memory, scroll directly
       // without fetching all floors from the server.
@@ -825,6 +850,26 @@ class BBSPostDetail extends HookConsumerWidget {
       return null;
     }, const []);
 
+    // Effect 4: when local filtering is open in NormalHoleMode, ensure all
+    // floors are loaded so matches on later pages appear (including after refresh).
+    final filterOpen = filterQuery.value != null;
+    final hasMoreFloors = floorsAsync.value?.hasMore == true;
+    useEffect(() {
+      if (mode is! NormalHoleMode ||
+          !filterOpen ||
+          !hasMoreFloors ||
+          isFilterLoadingAll) {
+        return null;
+      }
+      final future = ref.read(floorsProvider.notifier).ensureAllLoaded();
+      filterLoadAllFuture.value = future;
+      unawaited(future.catchError((Object e, StackTrace st) {
+        if (context.mounted) Noticing.showErrorDialog(context, e, trace: st);
+        return const <OTFloor>[];
+      }));
+      return null;
+    }, [filterOpen, hasMoreFloors, floorsAsync.value]);
+
     // 5. Page-level actions (AI summary sheet and pull-to-refresh).
     final bool shouldShowAiSummaryEntry =
         hole != null && hole.ai_summary_available == true && isAiSummaryEnabled;
@@ -863,36 +908,6 @@ class BBSPostDetail extends HookConsumerWidget {
       }
     }
 
-    void loadAllForFilter() {
-      if (mode is! NormalHoleMode ||
-          isFilterLoadingAll.value ||
-          ref.read(floorsProvider).value?.hasMore == false) {
-        return;
-      }
-      isFilterLoadingAll.value = true;
-      unawaited(
-        ref.read(floorsProvider.notifier).ensureAllLoaded().catchError(
-          (Object e, StackTrace st) {
-            if (context.mounted) {
-              Noticing.showErrorDialog(context, e, trace: st);
-            }
-            return const <OTFloor>[];
-          },
-        ).whenComplete(() {
-          if (context.mounted) isFilterLoadingAll.value = false;
-        }),
-      );
-    }
-
-    void toggleFilter() {
-      filterShown.value = !filterShown.value;
-      if (filterShown.value) {
-        loadAllForFilter();
-      } else {
-        filterQuery.value = const PostFilterQuery.empty();
-      }
-    }
-
     Future<void> handleRefresh() async {
       HapticFeedback.mediumImpact();
 
@@ -909,9 +924,6 @@ class BBSPostDetail extends HookConsumerWidget {
           if (normalHoleId != null)
             ref.read(holeMetaProvider(normalHoleId).notifier).reload(),
         ]);
-        if (context.mounted && filterShown.value) {
-          loadAllForFilter();
-        }
       } catch (error, st) {
         // HoleFloors.refresh keeps the existing list on failure; surface the error here.
         if (context.mounted) {
@@ -920,25 +932,34 @@ class BBSPostDetail extends HookConsumerWidget {
       }
     }
 
-    // 6. Derive visible items and build the list + scaffold.
-    // Filter hidden replies at the view layer so swipe-to-hide and restore take
-    // effect immediately without skewing server pagination offsets.
-    // (In NormalHoleMode, "only this person" hides rows inside _buildListItem
-    // via SizedBox.shrink to keep real floor indices aligned with listController.)
+    // 6. Derive visible items (carrying each floor's original index so
+    //    NormalHoleMode keeps real floor numbers even when filtered).
     final displayedFloorsAsync = useMemoized(
-      () => mode is MyRepliesMode
-          ? floorsAsync.whenData((paged) => paged.copyWith(
-                items: List<OTFloor>.unmodifiable(paged.items
-                    .where((f) => !hiddenMyReplies.contains(f.floor_id))),
-              ))
-          : floorsAsync,
-      [mode, floorsAsync, hiddenMyReplies],
+      () => floorsAsync.whenData(
+        (paged) => PagedState<({OTFloor floor, int floorIndex}), int>(
+          items: List<({OTFloor floor, int floorIndex})>.unmodifiable([
+            for (final (i, floor) in paged.items.indexed)
+              if (isFloorVisible(floor)) (floor: floor, floorIndex: i),
+          ]),
+          cursor: paged.cursor,
+          hasMore: paged.hasMore,
+          isLoadingMore: paged.isLoadingMore,
+          loadMoreFailure: paged.loadMoreFailure,
+        ),
+      ),
+      [
+        mode,
+        floorsAsync,
+        hiddenMyReplies,
+        selectedPerson.value,
+        filterQuery.value,
+      ],
     );
 
     // Built via a helper taking Scaffold's inner [bodyContext] so RefreshIndicator
     // reads the MediaQuery top padding below the AppBar.
     Widget buildPagedListView(BuildContext bodyContext) =>
-        PagedListViewV2<OTFloor>(
+        PagedListViewV2<({OTFloor floor, int floorIndex})>(
           asyncState: displayedFloorsAsync,
           scrollController: scrollController,
           listController: listController,
@@ -946,19 +967,18 @@ class BBSPostDetail extends HookConsumerWidget {
           onLoadMore: () => ref.read(floorsProvider.notifier).loadMore(),
           onRefresh: handleRefresh,
           onRetryInitial: () => ref.invalidate(floorsProvider),
-          itemKey: (floor) => floor.floor_id ?? floor,
+          itemKey: (entry) => entry.floor.floor_id ?? entry.floor,
           // Pass the page-level [context] (not the row's itemContext) so async
           // notices and dialogs from context menus stay mounted if rows recycle.
-          itemBuilder: (_, index, floor) => _buildListItem(
+          itemBuilder: (_, _, entry) => _buildListItem(
             context,
             ref,
-            index,
-            floor,
+            entry.floorIndex,
+            entry.floor,
             floorsProvider: floorsProvider,
             hole: hole,
             hasBackgroundImage: backgroundImage != null,
             selectedPerson: selectedPerson,
-            filterQuery: filterQuery.value,
             multiSelectMode: multiSelectMode,
             selectedFloors: selectedFloors,
             highlight: highlightState.value,
@@ -985,9 +1005,9 @@ class BBSPostDetail extends HookConsumerWidget {
             _ => null,
           },
           onDismissItem: switch (mode) {
-            MyRepliesMode() => (context, index, item) {
+            MyRepliesMode() => (context, index, entry) {
                 SettingsProvider.getInstance().hiddenMyReplies = [
-                  item.floor_id!,
+                  entry.floor.floor_id!,
                   ...SettingsProvider.getInstance().hiddenMyReplies
                 ];
                 Noticing.showMaterialNotice(
@@ -996,7 +1016,7 @@ class BBSPostDetail extends HookConsumerWidget {
             _ => null
           },
           onConfirmDismissItem: switch (mode) {
-            MyRepliesMode() => (context, index, item) =>
+            MyRepliesMode() => (context, index, entry) =>
                 Noticing.showConfirmationDialog(
                     context, S.of(context).hide_post_confirm,
                     isConfirmDestructive: true),
@@ -1065,8 +1085,11 @@ class BBSPostDetail extends HookConsumerWidget {
                       unawaited(loadAllAndScrollToEnd());
                     }),
                 PopupMenuOption(
-                    label: S.of(context).search,
-                    onTap: (_) => toggleFilter()),
+                  label: S.of(context).search,
+                  onTap: (_) => filterQuery.value = filterQuery.value == null
+                      ? const PostFilterQuery.empty()
+                      : null,
+                ),
                 PopupMenuOption(
                     label: selectedPerson.value ==
                             hole.floors?.first_floor?.anonyname
@@ -1146,15 +1169,7 @@ class BBSPostDetail extends HookConsumerWidget {
                   : const Icon(CupertinoIcons.ellipsis),
             ),
           ] else
-            PlatformIconButton(
-              padding: EdgeInsets.zero,
-              icon: Icon(PlatformX.isMaterial(context)
-                  ? (filterShown.value ? Icons.search_off : Icons.search)
-                  : (filterShown.value
-                      ? CupertinoIcons.xmark_circle
-                      : CupertinoIcons.search)),
-              onPressed: toggleFilter,
-            ),
+            PostFilterToggleButton(query: filterQuery),
           if (mode case ViewHistoryMode())
             PlatformIconButton(
               padding: EdgeInsets.zero,
@@ -1193,25 +1208,10 @@ class BBSPostDetail extends HookConsumerWidget {
                 : BoxDecoration(
                     image: DecorationImage(
                         image: backgroundImage, fit: BoxFit.cover)),
-            child: Column(
-              children: [
-                if (filterShown.value)
-                  PostFilterBar(
-                    query: filterQuery.value,
-                    onChanged: (query) => filterQuery.value = query,
-                    onClose: toggleFilter,
-                    isLoading: isFilterLoadingAll.value,
-                    topSafeArea: PlatformX.isCupertino(context),
-                  ),
-                Expanded(
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeTop:
-                        filterShown.value && PlatformX.isCupertino(context),
-                    child: buildPagedListView(context),
-                  ),
-                ),
-              ],
+            child: PostFilterBody(
+              query: filterQuery,
+              isLoading: isFilterLoadingAll,
+              child: buildPagedListView(context),
             ),
           );
 
@@ -1856,21 +1856,12 @@ class BBSPostDetail extends HookConsumerWidget {
     required OTHole? hole,
     required bool hasBackgroundImage,
     required ValueNotifier<String?> selectedPerson,
-    required PostFilterQuery filterQuery,
     required ValueNotifier<bool> multiSelectMode,
     required ValueNotifier<Set<int>> selectedFloors,
     required ({int floorId, int seq})? highlight,
     required Future<void> Function() afterReply,
   }) {
     final mode = ref.read(floorsProvider.notifier).mode;
-    if (mode is NormalHoleMode &&
-        selectedPerson.value != null &&
-        floor.anonyname != selectedPerson.value) {
-      return const SizedBox.shrink();
-    }
-    if (!filterQuery.matchesFloor(floor)) {
-      return const SizedBox.shrink();
-    }
 
     Future<List<ImageUrlInfo>?> loadPageImage(
         BuildContext pageContext, int pageIndex) async {
