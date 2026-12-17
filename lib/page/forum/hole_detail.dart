@@ -338,7 +338,7 @@ class HoleFloors extends _$HoleFloors {
 
   Future<PagedState<OTFloor, int>> _loadFirstPage() async {
     if (mode is ViewHistoryMode) {
-      _viewHistorySnapshot = List<int>.of(ref.read(forumViewHistoryProvider));
+      _viewHistorySnapshot = List<int>.of(SettingsProvider.getInstance().viewHistory);
     }
     final slice = await _fetchHoleDetailSlice(
       mode,
@@ -1051,14 +1051,8 @@ class BBSPostDetail extends HookConsumerWidget {
         ),
         trailingActions: [
           if (hole != null) ...[
-            _HoleCountToggleButton(
-              fallbackHole: hole,
-              isFavorite: false,
-            ),
-            _HoleCountToggleButton(
-              fallbackHole: hole,
-              isFavorite: true,
-            ),
+            _SubscribeToggleButton(fallbackHole: hole),
+            _FavoriteToggleButton(fallbackHole: hole),
             PlatformIconButton(
               padding: EdgeInsets.zero,
               icon: Icon(PlatformX.isMaterial(context)
@@ -2039,48 +2033,21 @@ StatelessWidget smartRender(
   );
 }
 
-/// Renders a favorite or subscribe icon button with its live count for
-/// [fallbackHole], optimistically toggling [holeMetaProvider] alongside the
-/// global ID set and rolling both back on error.
-class _HoleCountToggleButton extends ConsumerWidget {
+/// Renders the subscribe toggle button with its live count for [fallbackHole],
+/// optimistically updating [holeMetaProvider] alongside
+/// [forumSubscribedIdsProvider] and rolling back on error.
+class _SubscribeToggleButton extends ConsumerWidget {
   final OTHole fallbackHole;
-  final bool isFavorite;
 
-  const _HoleCountToggleButton({
-    required this.fallbackHole,
-    required this.isFavorite,
-  });
+  const _SubscribeToggleButton({required this.fallbackHole});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final holeId = fallbackHole.hole_id!;
     final hole = ref.watch(holeMetaProvider(holeId)) ?? fallbackHole;
-    final count = isFavorite ? hole.favorite_count : hole.subscription_count;
-
-    final AsyncValue<bool> activeAsync = isFavorite
-        ? ref.watch(forumFavoriteIdsProvider
-            .select((a) => a.whenData((s) => s.contains(holeId))))
-        : ref.watch(forumSubscribedIdsProvider
-            .select((a) => a.whenData((s) => s.contains(holeId))));
-
-    IconData iconData(bool active) {
-      if (isFavorite) {
-        return active
-            ? (PlatformX.isMaterial(context)
-                ? Icons.star
-                : CupertinoIcons.star_fill)
-            : (PlatformX.isMaterial(context)
-                ? Icons.star_outline
-                : CupertinoIcons.star);
-      }
-      return active
-          ? (PlatformX.isMaterial(context)
-              ? Icons.visibility
-              : CupertinoIcons.eye)
-          : (PlatformX.isMaterial(context)
-              ? Icons.visibility_off
-              : CupertinoIcons.eye_slash);
-    }
+    final activeAsync = ref.watch(forumSubscribedIdsProvider
+        .select((a) => a.whenData((s) => s.contains(holeId))));
+    final active = activeAsync.value ?? false;
 
     return PlatformIconButton(
       padding: EdgeInsets.zero,
@@ -2090,8 +2057,14 @@ class _HoleCountToggleButton extends ConsumerWidget {
               color: Theme.of(context).colorScheme.error,
             )
           : IconWithNumberTextButton(
-              icon: iconData(activeAsync.value ?? false),
-              text: "$count",
+              icon: active
+                  ? (PlatformX.isMaterial(context)
+                      ? Icons.visibility
+                      : CupertinoIcons.eye)
+                  : (PlatformX.isMaterial(context)
+                      ? Icons.visibility_off
+                      : CupertinoIcons.eye_slash),
+              text: "${hole.subscription_count}",
             ),
       onPressed: () async {
         final currentlyActive = activeAsync.value;
@@ -2100,24 +2073,76 @@ class _HoleCountToggleButton extends ConsumerWidget {
         void adjustCount(int d) {
           ref.read(holeMetaProvider(holeId).notifier).patch(
                 fallbackHole,
-                (h) => isFavorite
-                    ? (h.favorite_count == null
-                        ? h
-                        : h.copyWith(favorite_count: h.favorite_count! + d))
-                    : (h.subscription_count == null
-                        ? h
-                        : h.copyWith(
-                            subscription_count: h.subscription_count! + d)),
+                (h) => h.subscription_count == null
+                    ? h
+                    : h.copyWith(subscription_count: h.subscription_count! + d),
               );
         }
 
         adjustCount(delta);
         try {
-          if (isFavorite) {
-            await ref.read(forumFavoriteIdsProvider.notifier).toggle(holeId);
-          } else {
-            await ref.read(forumSubscribedIdsProvider.notifier).toggle(holeId);
+          await ref.read(forumSubscribedIdsProvider.notifier).toggle(holeId);
+        } catch (error) {
+          adjustCount(-delta);
+          if (context.mounted) {
+            Noticing.showNotice(context, error.toString(),
+                title: S.of(context).operation_failed, useSnackBar: false);
           }
+        }
+      },
+    );
+  }
+}
+
+/// Renders the favorite toggle button with its live count for [fallbackHole],
+/// optimistically updating [holeMetaProvider] alongside
+/// [forumFavoriteIdsProvider] and rolling back on error.
+class _FavoriteToggleButton extends ConsumerWidget {
+  final OTHole fallbackHole;
+
+  const _FavoriteToggleButton({required this.fallbackHole});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final holeId = fallbackHole.hole_id!;
+    final hole = ref.watch(holeMetaProvider(holeId)) ?? fallbackHole;
+    final activeAsync = ref.watch(forumFavoriteIdsProvider
+        .select((a) => a.whenData((s) => s.contains(holeId))));
+    final active = activeAsync.value ?? false;
+
+    return PlatformIconButton(
+      padding: EdgeInsets.zero,
+      icon: activeAsync.hasError
+          ? Icon(
+              PlatformIcons(context).error,
+              color: Theme.of(context).colorScheme.error,
+            )
+          : IconWithNumberTextButton(
+              icon: active
+                  ? (PlatformX.isMaterial(context)
+                      ? Icons.star
+                      : CupertinoIcons.star_fill)
+                  : (PlatformX.isMaterial(context)
+                      ? Icons.star_outline
+                      : CupertinoIcons.star),
+              text: "${hole.favorite_count}",
+            ),
+      onPressed: () async {
+        final currentlyActive = activeAsync.value;
+        if (currentlyActive == null) return;
+        final delta = currentlyActive ? -1 : 1;
+        void adjustCount(int d) {
+          ref.read(holeMetaProvider(holeId).notifier).patch(
+                fallbackHole,
+                (h) => h.favorite_count == null
+                    ? h
+                    : h.copyWith(favorite_count: h.favorite_count! + d),
+              );
+        }
+
+        adjustCount(delta);
+        try {
+          await ref.read(forumFavoriteIdsProvider.notifier).toggle(holeId);
         } catch (error) {
           adjustCount(-delta);
           if (context.mounted) {

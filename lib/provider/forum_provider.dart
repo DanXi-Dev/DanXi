@@ -53,7 +53,7 @@ class _SettingsTick extends _$SettingsTick {
 }
 
 @Riverpod(keepAlive: true)
-bool hasForumToken(Ref ref) {
+bool _hasForumToken(Ref ref) {
   ref.watch(_settingsTickProvider);
   return SettingsProvider.getInstance().forumToken != null;
 }
@@ -141,19 +141,6 @@ class ForumHiddenMyReplies extends _$ForumHiddenMyReplies {
       !const SetEquality<int>().equals(previous, next);
 }
 
-@Riverpod(keepAlive: true)
-class ForumViewHistory extends _$ForumViewHistory {
-  @override
-  List<int> build() {
-    ref.watch(_settingsTickProvider);
-    return List<int>.unmodifiable(SettingsProvider.getInstance().viewHistory);
-  }
-
-  @override
-  bool updateShouldNotify(List<int> previous, List<int> next) =>
-      !const ListEquality<int>().equals(previous, next);
-}
-
 // =============================================================================
 // ForumProvider -> Riverpod Bridge
 // =============================================================================
@@ -174,14 +161,6 @@ class _ForumTick extends _$ForumTick {
 DivisionIdentifier currentDivision(Ref ref) {
   ref.watch(_forumTickProvider);
   return ForumProvider.getInstance().currentDivisionId ?? const Homepage();
-}
-
-/// Selects a forum division by writing to [ForumProvider], propagating to both
-/// Riverpod listeners (via [_ForumTick]) and legacy ChangeNotifier consumers.
-void selectForumDivision(DivisionIdentifier next) {
-  final fp = ForumProvider.getInstance();
-  if ((fp.currentDivisionId ?? const Homepage()) == next) return;
-  fp.currentDivisionId = next;
 }
 
 /// Cached division list bridged from [ForumProvider].
@@ -275,7 +254,7 @@ class ForumSession extends _$ForumSession {
   Future<ForumSessionState> build() async {
     // Watch only the boolean presence of a token so silent JWT refreshes do not
     // rebuild the session, while logout / 401 token clearing / fresh login do.
-    final hasToken = ref.watch(hasForumTokenProvider);
+    final hasToken = ref.watch(_hasForumTokenProvider);
     if (!hasToken) {
       return const ForumUnauthenticated();
     }
@@ -312,7 +291,7 @@ class ForumSession extends _$ForumSession {
 
   /// Logs out from the forum. [ForumRepository.logout] clears the legacy cache
   /// (including resetting division to [Homepage]) and notifies [SettingsProvider]
-  /// via [SettingsProvider.deleteAllForumData], which transitions [hasForumTokenProvider]
+  /// via [SettingsProvider.deleteAllForumData], which transitions [_hasForumTokenProvider]
   /// to false and rebuilds this session into [ForumUnauthenticated].
   Future<void> logout() async {
     await ForumRepository.getInstance().logout();
@@ -325,49 +304,6 @@ class ForumSession extends _$ForumSession {
 // =============================================================================
 // Favorites & Subscriptions (Optimistic Updates with Rollback)
 // =============================================================================
-
-Future<bool> _mutateHoleIdSet({
-  required AsyncValue<Set<int>> Function() readState,
-  required void Function(AsyncValue<Set<int>>) writeState,
-  required bool Function() isMounted,
-  required int holeId,
-  required Future<void> Function(SetStatusMode mode) request,
-  bool forceRemove = false,
-}) async {
-  final current = readState().value;
-  if (current == null) {
-    throw StateError('Hole ID set is not loaded yet.');
-  }
-  final nextAdded = forceRemove ? false : !current.contains(holeId);
-  final updated = Set<int>.of(current);
-  if (nextAdded) {
-    updated.add(holeId);
-  } else {
-    updated.remove(holeId);
-  }
-
-  // Apply optimistic update synchronously before any await so Dismissible sees
-  // item removal immediately.
-  writeState(AsyncData(Set<int>.unmodifiable(updated)));
-  try {
-    await request(nextAdded ? SetStatusMode.ADD : SetStatusMode.DELETE);
-    return nextAdded;
-  } catch (_) {
-    if (isMounted()) {
-      final latest = readState().value;
-      if (latest != null) {
-        final rolledBack = Set<int>.of(latest);
-        if (nextAdded) {
-          rolledBack.remove(holeId);
-        } else {
-          rolledBack.add(holeId);
-        }
-        writeState(AsyncData(Set<int>.unmodifiable(rolledBack)));
-      }
-    }
-    rethrow;
-  }
-}
 
 @Riverpod(keepAlive: true, retry: forumNoRetry)
 class ForumFavoriteIds extends _$ForumFavoriteIds {
@@ -394,25 +330,35 @@ class ForumFavoriteIds extends _$ForumFavoriteIds {
     }
   }
 
-  Future<bool> toggle(int holeId) => _mutateHoleIdSet(
-        readState: () => state,
-        writeState: (next) => state = next,
-        isMounted: () => ref.mounted,
-        holeId: holeId,
-        request: (mode) =>
-            ForumRepository.getInstance().setFavorite(mode, holeId),
-      );
+  Future<bool> toggle(int holeId) async {
+    final current = state.value;
+    if (current == null) throw StateError('Favorite IDs are not loaded yet.');
+    final add = !current.contains(holeId);
+    await _set(holeId, add: add);
+    return add;
+  }
 
-  Future<void> remove(int holeId) async {
-    await _mutateHoleIdSet(
-      readState: () => state,
-      writeState: (next) => state = next,
-      isMounted: () => ref.mounted,
-      holeId: holeId,
-      forceRemove: true,
-      request: (mode) =>
-          ForumRepository.getInstance().setFavorite(mode, holeId),
-    );
+  Future<void> remove(int holeId) => _set(holeId, add: false);
+
+  Future<void> _set(int holeId, {required bool add}) async {
+    final current = state.value;
+    if (current == null) throw StateError('Favorite IDs are not loaded yet.');
+    final next = Set<int>.of(current);
+    add ? next.add(holeId) : next.remove(holeId);
+    // Apply optimistically before awaiting so Dismissible sees removal immediately.
+    state = AsyncData(Set<int>.unmodifiable(next));
+    try {
+      await ForumRepository.getInstance()
+          .setFavorite(add ? SetStatusMode.ADD : SetStatusMode.DELETE, holeId);
+    } catch (_) {
+      final latest = state.value;
+      if (ref.mounted && latest != null) {
+        final rolledBack = Set<int>.of(latest);
+        add ? rolledBack.remove(holeId) : rolledBack.add(holeId);
+        state = AsyncData(Set<int>.unmodifiable(rolledBack));
+      }
+      rethrow;
+    }
   }
 }
 
@@ -441,25 +387,39 @@ class ForumSubscribedIds extends _$ForumSubscribedIds {
     }
   }
 
-  Future<bool> toggle(int holeId) => _mutateHoleIdSet(
-        readState: () => state,
-        writeState: (next) => state = next,
-        isMounted: () => ref.mounted,
-        holeId: holeId,
-        request: (mode) =>
-            ForumRepository.getInstance().setSubscription(mode, holeId),
-      );
+  Future<bool> toggle(int holeId) async {
+    final current = state.value;
+    if (current == null) {
+      throw StateError('Subscribed IDs are not loaded yet.');
+    }
+    final add = !current.contains(holeId);
+    await _set(holeId, add: add);
+    return add;
+  }
 
-  Future<void> remove(int holeId) async {
-    await _mutateHoleIdSet(
-      readState: () => state,
-      writeState: (next) => state = next,
-      isMounted: () => ref.mounted,
-      holeId: holeId,
-      forceRemove: true,
-      request: (mode) =>
-          ForumRepository.getInstance().setSubscription(mode, holeId),
-    );
+  Future<void> remove(int holeId) => _set(holeId, add: false);
+
+  Future<void> _set(int holeId, {required bool add}) async {
+    final current = state.value;
+    if (current == null) {
+      throw StateError('Subscribed IDs are not loaded yet.');
+    }
+    final next = Set<int>.of(current);
+    add ? next.add(holeId) : next.remove(holeId);
+    // Apply optimistically before awaiting so Dismissible sees removal immediately.
+    state = AsyncData(Set<int>.unmodifiable(next));
+    try {
+      await ForumRepository.getInstance().setSubscription(
+          add ? SetStatusMode.ADD : SetStatusMode.DELETE, holeId);
+    } catch (_) {
+      final latest = state.value;
+      if (ref.mounted && latest != null) {
+        final rolledBack = Set<int>.of(latest);
+        add ? rolledBack.remove(holeId) : rolledBack.add(holeId);
+        state = AsyncData(Set<int>.unmodifiable(rolledBack));
+      }
+      rethrow;
+    }
   }
 }
 

@@ -607,7 +607,7 @@ class OTTitle extends ConsumerWidget {
             if (next == ref.read(currentDivisionProvider)) {
               ref.read(forumRefreshSignalProvider.notifier).trigger();
             } else {
-              selectForumDivision(next);
+              ForumProvider.getInstance().currentDivisionId = next;
             }
           },
           tagList: divisions
