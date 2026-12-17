@@ -231,7 +231,10 @@ Future<PagedSlice<OTFloor, int>> _fetchHoleDetailSlice(
       return (
         items: list,
         nextCursor: offset + list.length,
-        hasMore: list.isNotEmpty,
+        // NormalHoleMode returns a full page until the final partial/empty page.
+        hasMore: mode is NormalHoleMode
+            ? list.length >= Constant.POST_COUNT_PER_PAGE
+            : list.isNotEmpty,
       );
     case ViewHistoryMode():
       final ids =

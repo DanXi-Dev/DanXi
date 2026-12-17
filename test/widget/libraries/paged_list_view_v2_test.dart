@@ -45,7 +45,7 @@ Widget _wrapApp(Widget child) {
 
 void main() {
   group('PagedState', () {
-    test('isEmpty reflects empty, ended, and idle state only', () {
+    test('isEndedEmpty reflects empty, ended, and idle state only', () {
       const emptyDone = PagedState<int, int>(
         items: [],
         cursor: 0,
@@ -68,10 +68,10 @@ void main() {
         hasMore: false,
       );
 
-      expect(emptyDone.isEmpty, isTrue);
-      expect(emptyMore.isEmpty, isFalse);
-      expect(emptyLoading.isEmpty, isFalse);
-      expect(nonEmpty.isEmpty, isFalse);
+      expect(emptyDone.isEndedEmpty, isTrue);
+      expect(emptyMore.isEndedEmpty, isFalse);
+      expect(emptyLoading.isEndedEmpty, isFalse);
+      expect(nonEmpty.isEndedEmpty, isFalse);
     });
 
     test('uses reference equality so in-place item updates are never swallowed',
@@ -81,27 +81,21 @@ void main() {
       expect(a == b, isFalse);
     });
 
-    test('copyWith can clear nullable fields', () {
-      final err = StateError('boom');
-      final st = StackTrace.current;
+    test('copyWith replaces items while preserving pagination metadata', () {
+      final failure = (error: StateError('boom'), stackTrace: StackTrace.current);
       final state = PagedState<int, int>(
         items: const [1],
         cursor: 10,
         hasMore: true,
-        loadMoreError: err,
-        loadMoreStackTrace: st,
+        loadMoreFailure: failure,
       );
 
-      final cleared = state.copyWith(
-        cursor: () => null,
-        loadMoreError: () => null,
-        loadMoreStackTrace: () => null,
-      );
+      final updated = state.copyWith(items: const [1, 2]);
 
-      expect(cleared.cursor, isNull);
-      expect(cleared.loadMoreError, isNull);
-      expect(cleared.loadMoreStackTrace, isNull);
-      expect(cleared.items, [1]);
+      expect(updated.items, [1, 2]);
+      expect(updated.cursor, 10);
+      expect(updated.hasMore, isTrue);
+      expect(updated.loadMoreFailure, failure);
     });
   });
 
@@ -127,7 +121,7 @@ void main() {
       expect(paged.cursor, 4);
       expect(paged.hasMore, isTrue);
       expect(paged.isLoadingMore, isFalse);
-      expect(paged.loadMoreError, isNull);
+      expect(paged.loadMoreFailure, isNull);
     });
 
     test('prevents re-entrancy while already loading', () async {
@@ -261,7 +255,7 @@ void main() {
       expect(advancingCase.requireValue.cursor, 20);
     });
 
-    test('records loadMoreError on failure and allows retry', () async {
+    test('records loadMoreFailure on failure and allows retry', () async {
       AsyncValue<PagedState<int, int>> current = const AsyncData(
         PagedState<int, int>(items: [1], cursor: 1, hasMore: true),
       );
@@ -275,7 +269,7 @@ void main() {
 
       expect(current.requireValue.items, [1]);
       expect(current.requireValue.isLoadingMore, isFalse);
-      expect(current.requireValue.loadMoreError, isA<Exception>());
+      expect(current.requireValue.loadMoreFailure?.error, isA<Exception>());
 
       // Retry clears error and succeeds.
       await runLoadMore<int, int>(
@@ -286,7 +280,7 @@ void main() {
       );
 
       expect(current.requireValue.items, [1, 2]);
-      expect(current.requireValue.loadMoreError, isNull);
+      expect(current.requireValue.loadMoreFailure, isNull);
       expect(current.requireValue.hasMore, isFalse);
     });
   });
@@ -379,8 +373,14 @@ void main() {
                 onLoadMore: () async {
                   loadMoreCalls++;
                   setHostState(() {
+                    final prev = state.requireValue;
                     state = AsyncData(
-                      state.requireValue.copyWith(isLoadingMore: true),
+                      PagedState<int, int>(
+                        items: prev.items,
+                        cursor: prev.cursor,
+                        hasMore: prev.hasMore,
+                        isLoadingMore: true,
+                      ),
                     );
                   });
                   await Future<void>.delayed(Duration.zero);
@@ -407,6 +407,56 @@ void main() {
 
       expect(loadMoreCalls, 2);
       expect(find.text('empty-view'), findsOneWidget);
+    });
+
+    testWidgets(
+        'auto-loads short list after transitioning from AsyncLoading to AsyncData without scrolling',
+        (tester) async {
+      int loadMoreCalls = 0;
+      late StateSetter setHostState;
+      AsyncValue<PagedState<int, int>> state = const AsyncLoading();
+
+      await tester.pumpWidget(
+        _wrapApp(
+          StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return PagedListViewV2<int>(
+                asyncState: state,
+                endWidget: const Text('end-view'),
+                onLoadMore: () async {
+                  loadMoreCalls++;
+                  setHostState(() {
+                    state = const AsyncData(
+                      PagedState<int, int>(
+                        items: [1],
+                        cursor: 1,
+                        hasMore: false,
+                      ),
+                    );
+                  });
+                },
+                onRetryInitial: () {},
+                itemBuilder: (_, _, item) => Text('item $item'),
+              );
+            },
+          ),
+        ),
+      );
+
+      // Pump initial loading frame so SuperListView mounts with 0 scroll extent.
+      await tester.pump();
+      // Transition to a short single-item list with hasMore: true.
+      setHostState(() {
+        state = const AsyncData(
+          PagedState<int, int>(items: [1], cursor: 1, hasMore: true),
+        );
+      });
+      await tester.pumpAndSettle();
+
+      expect(loadMoreCalls, 1);
+      expect(find.text('item 1'), findsOneWidget);
+      expect(find.text('end-view'), findsOneWidget);
     });
   });
 

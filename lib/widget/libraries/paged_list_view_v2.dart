@@ -42,40 +42,27 @@ class PagedState<T, Cursor> {
   final Cursor? cursor;
   final bool hasMore;
   final bool isLoadingMore;
-  final Object? loadMoreError;
-  final StackTrace? loadMoreStackTrace;
+  final ({Object error, StackTrace stackTrace})? loadMoreFailure;
 
   const PagedState({
     required this.items,
     required this.cursor,
     required this.hasMore,
     this.isLoadingMore = false,
-    this.loadMoreError,
-    this.loadMoreStackTrace,
+    this.loadMoreFailure,
   });
 
-  bool get isEmpty => items.isEmpty && !hasMore && !isLoadingMore;
+  bool get isEndedEmpty => items.isEmpty && !hasMore && !isLoadingMore;
 
-  PagedState<T, Cursor> copyWith({
-    List<T>? items,
-    Cursor? Function()? cursor,
-    bool? hasMore,
-    bool? isLoadingMore,
-    Object? Function()? loadMoreError,
-    StackTrace? Function()? loadMoreStackTrace,
-  }) {
-    return PagedState<T, Cursor>(
-      items: items ?? this.items,
-      cursor: cursor != null ? cursor() : this.cursor,
-      hasMore: hasMore ?? this.hasMore,
-      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
-      loadMoreError:
-          loadMoreError != null ? loadMoreError() : this.loadMoreError,
-      loadMoreStackTrace: loadMoreStackTrace != null
-          ? loadMoreStackTrace()
-          : this.loadMoreStackTrace,
-    );
-  }
+  bool get canLoadMore => hasMore && !isLoadingMore && loadMoreFailure == null;
+
+  PagedState<T, Cursor> copyWith({List<T>? items}) => PagedState<T, Cursor>(
+        items: items ?? this.items,
+        cursor: cursor,
+        hasMore: hasMore,
+        isLoadingMore: isLoadingMore,
+        loadMoreFailure: loadMoreFailure,
+      );
 }
 
 /// A single page fetch result returned to [runLoadMore].
@@ -98,7 +85,7 @@ typedef PagedSlice<T, Cursor> = ({
 /// is already in flight. Re-reads [readState] after [fetchNext] completes so
 /// concurrent in-place updates are preserved, stops pagination when a slice is
 /// empty or yields no new items without advancing the cursor, and records any
-/// failure in [PagedState.loadMoreError].
+/// failure in [PagedState.loadMoreFailure].
 Future<void> runLoadMore<T, Cursor>({
   required AsyncValue<PagedState<T, Cursor>> Function() readState,
   required void Function(AsyncValue<PagedState<T, Cursor>> next) writeState,
@@ -113,10 +100,11 @@ Future<void> runLoadMore<T, Cursor>({
 
   writeState(
     AsyncData(
-      initial.copyWith(
+      PagedState<T, Cursor>(
+        items: initial.items,
+        cursor: initial.cursor,
+        hasMore: initial.hasMore,
         isLoadingMore: true,
-        loadMoreError: () => null,
-        loadMoreStackTrace: () => null,
       ),
     ),
   );
@@ -151,12 +139,104 @@ Future<void> runLoadMore<T, Cursor>({
     if (latest == null) return;
     writeState(
       AsyncData(
-        latest.copyWith(
-          isLoadingMore: false,
-          loadMoreError: () => e,
-          loadMoreStackTrace: () => st,
+        PagedState<T, Cursor>(
+          items: latest.items,
+          cursor: latest.cursor,
+          hasMore: latest.hasMore,
+          loadMoreFailure: (error: e, stackTrace: st),
         ),
       ),
+    );
+  }
+}
+
+/// Extracts the vertical [ScrollMetrics] from a depth-0 [notification],
+/// returning `null` for horizontal, nested, or non-scroll notifications.
+///
+/// Listens to both [ScrollNotification] and [ScrollMetricsNotification]
+/// because normal scrolling only emits the former while viewport or content
+/// size changes only emit the latter.
+ScrollMetrics? _rootVerticalMetrics(Notification notification) =>
+    switch (notification) {
+      ScrollNotification(depth: 0, :final metrics) ||
+      ScrollMetricsNotification(depth: 0, :final metrics)
+          when metrics.axis == Axis.vertical =>
+        metrics,
+      _ => null,
+    };
+
+/// Wraps [child] to invoke [onLoadMore] whenever [canLoadMore] is true and the
+/// list approaches its end, re-checking on both scroll updates and [pageToken]
+/// changes.
+///
+/// Re-checking whenever [pageToken] changes by identity (relying on
+/// [PagedState] reference equality) ensures short or heavily filtered lists
+/// keep loading even when `extentAfter` stays `0.0` and Flutter emits no new
+/// [ScrollMetricsNotification] after a page resolves. Keeping this logic in a
+/// [StatefulWidget] around the list also resets its scroll state automatically
+/// whenever the list unmounts (such as on an initial full-screen error).
+class _AutoLoadMore extends StatefulWidget {
+  final Object? pageToken;
+  final bool canLoadMore;
+  final Future<void> Function() onLoadMore;
+  final Widget child;
+
+  const _AutoLoadMore({
+    required this.pageToken,
+    required this.canLoadMore,
+    required this.onLoadMore,
+    required this.child,
+  });
+
+  @override
+  State<_AutoLoadMore> createState() => _AutoLoadMoreState();
+}
+
+class _AutoLoadMoreState extends State<_AutoLoadMore> {
+  bool _nearBottom = false;
+  bool _checkScheduled = false;
+
+  @override
+  void didUpdateWidget(_AutoLoadMore oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.pageToken, widget.pageToken)) {
+      _scheduleCheck();
+    }
+  }
+
+  bool _onNotification(Notification notification) {
+    final metrics = _rootVerticalMetrics(notification);
+    if (metrics != null) {
+      _nearBottom = metrics.extentAfter < _kLoadMoreThreshold;
+      _scheduleCheck();
+    }
+    return false;
+  }
+
+  /// Schedules a post-frame callback to invoke [_AutoLoadMore.onLoadMore] if
+  /// the list is near the bottom and [_AutoLoadMore.canLoadMore] holds,
+  /// coalescing multiple calls within the same frame via [_checkScheduled].
+  ///
+  /// Defers execution until after the current frame because scroll
+  /// notifications and `didUpdateWidget` run during build/layout, where
+  /// synchronously mutating a Riverpod notifier would trigger a framework
+  /// assertion.
+  void _scheduleCheck() {
+    if (_checkScheduled || !_nearBottom || !widget.canLoadMore) return;
+    _checkScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkScheduled = false;
+      if (mounted && _nearBottom && widget.canLoadMore) {
+        unawaited(widget.onLoadMore());
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<Notification>(
+      onNotification: _onNotification,
+      child: widget.child,
     );
   }
 }
@@ -221,104 +301,52 @@ class PagedListViewV2<T> extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Lazily own a ListController when the caller does not supply one.
-    final ownedListController = useMemoized(
-      () => listController == null ? ListController() : null,
-      [listController != null],
-    );
-    useEffect(() => ownedListController?.dispose, [ownedListController]);
-
-    final effectiveListController = listController ?? ownedListController!;
-    final effectiveScrollController =
-        scrollController ?? PrimaryScrollController.of(context);
-
-    // Track the primary vertical extentAfter from scroll notifications instead
-    // of reading ScrollController.position (unsafe on MirrorScrollController).
-    final lastExtentAfter = useRef<double?>(null);
-    // Coalesce multiple notifications within the same frame into one load call.
-    final loadMoreScheduled = useRef<bool>(false);
-    // Keep refs to the latest props so deferred post-frame callbacks never read
-    // stale closures after a rebuild.
-    final latestAsyncState = useRef(asyncState);
-    latestAsyncState.value = asyncState;
-    final latestOnLoadMore = useRef(onLoadMore);
-    latestOnLoadMore.value = onLoadMore;
-
-    bool canLoadMore() {
-      final current = latestAsyncState.value.value;
-      final extent = lastExtentAfter.value;
-      return current != null &&
-          current.hasMore &&
-          !current.isLoadingMore &&
-          current.loadMoreError == null &&
-          extent != null &&
-          extent < _kLoadMoreThreshold;
-    }
-
-    // Defer to post-frame because ScrollMetricsNotification may fire during
-    // layout, where synchronously mutating a Riverpod notifier would assert.
-    void scheduleLoadMoreIfNeeded() {
-      // Skip if a post-frame trigger is already queued for this frame or
-      // preconditions are not met.
-      if (loadMoreScheduled.value || !canLoadMore()) return;
-      loadMoreScheduled.value = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        // Release the per-frame coalescing guard.
-        loadMoreScheduled.value = false;
-        // Re-check preconditions at frame end in case a refresh, reset, or
-        // scroll-away happened after this callback was queued.
-        if (context.mounted && canLoadMore()) {
-          // Fire the latestOnLoadMore (which is a function passed in!).
-          unawaited(latestOnLoadMore.value());
-        }
-      });
-    }
-
-    void handleMetrics(ScrollMetrics metrics) {
-      // Ignore horizontal nested scrollables (e.g., division bar or banner).
-      if (metrics.axis != Axis.vertical) return;
-      lastExtentAfter.value = metrics.extentAfter;
-      scheduleLoadMoreIfNeeded();
-    }
+    final ownedListController = useMemoized(ListController.new);
+    useEffect(() => ownedListController.dispose, [ownedListController]);
 
     final paged = asyncState.value;
-    // Drop stale scroll metrics when resetting back to an initial loading state.
-    if (paged == null) {
-      lastExtentAfter.value = null;
-    }
-    // Re-check after each page resolves so under-filled viewports (e.g., all
-    // items in a page filtered out) keep loading without relying on layout jumps.
-    useEffect(() {
-      scheduleLoadMoreIfNeeded();
-      return null;
-    }, [paged]);
 
-    Widget body = _buildBody(
-      context,
-      effectiveScrollController,
-      effectiveListController,
-      lastExtentAfter,
+    // Initial load failed before any items loaded -> full-screen error view.
+    if (asyncState is AsyncError && paged == null) {
+      return ErrorPageWidget.buildWidget(
+        context,
+        asyncState.error!,
+        stackTrace: asyncState.stackTrace,
+        onTap: onRetryInitial,
+      );
+    }
+
+    final effectiveScrollController =
+        scrollController ?? PrimaryScrollController.of(context);
+    final items = paged?.items ?? const [];
+    final headerCount = header != null ? 1 : 0;
+
+    // Single list covering initial loading, empty, and populated states via
+    // three fixed slots: optional header -> items -> single footer.
+    Widget body = SuperListView.builder(
+      controller: effectiveScrollController,
+      listController: listController ?? ownedListController,
+      padding: padding,
+      physics: const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior: paged?.isEndedEmpty == true
+          ? ScrollViewKeyboardDismissBehavior.onDrag
+          : ScrollViewKeyboardDismissBehavior.manual,
+      itemCount: headerCount + items.length + 1,
+      itemBuilder: (context, rawIndex) {
+        if (headerCount == 1 && rawIndex == 0) return header!;
+        final index = rawIndex - headerCount;
+        if (index < items.length) {
+          return _buildRow(context, index, items[index]);
+        }
+        return _buildFooter(context, paged);
+      },
     );
 
-    // Listen to both user scrolling (ScrollNotification) and content-size
-    // changes without scrolling (ScrollMetricsNotification); depth == 0 ensures
-    // only this list's own scrollable triggers pagination.
-    body = NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification.depth == 0) {
-          handleMetrics(notification.metrics);
-        }
-        return false;
-      },
-      child: NotificationListener<ScrollMetricsNotification>(
-        onNotification: (notification) {
-          if (notification.depth == 0) {
-            handleMetrics(notification.metrics);
-          }
-          return false;
-        },
-        child: body,
-      ),
+    body = _AutoLoadMore(
+      pageToken: paged,
+      canLoadMore: paged?.canLoadMore ?? false,
+      onLoadMore: onLoadMore,
+      child: body,
     );
 
     if (onRefresh != null) {
@@ -339,124 +367,51 @@ class PagedListViewV2<T> extends HookWidget {
     return body;
   }
 
-  Widget _buildBody(
-    BuildContext context,
-    ScrollController effectiveScrollController,
-    ListController effectiveListController,
-    ObjectRef<double?> lastExtentAfter,
-  ) {
-    // State 1: Initial load failed before any items were loaded -> full-screen error.
-    if (asyncState case AsyncError(:final error, :final stackTrace)
-        when !asyncState.hasValue) {
-      return ErrorPageWidget.buildWidget(
-        context,
-        error,
-        stackTrace: stackTrace,
-        onTap: onRetryInitial,
-      );
-    }
-
-    // State 2: Initial load in progress with no cached items -> keep header + spinner.
-    final paged = asyncState.value;
-    if (paged == null) {
-      return SuperListView(
-        controller: effectiveScrollController,
-        listController: effectiveListController,
-        padding: padding,
-        physics: const AlwaysScrollableScrollPhysics(),
-        children: [
-          ?header,
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Center(child: PlatformCircularProgressIndicator()),
-          ),
-        ],
-      );
-    }
-
-    // State 3: Pagination finished with zero items -> keep header + empty placeholder.
-    if (paged.isEmpty) {
-      return SuperListView(
-        controller: effectiveScrollController,
-        listController: effectiveListController,
-        padding: padding,
-        physics: const AlwaysScrollableScrollPhysics(),
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        children: [
-          ?header,
-          ?emptyWidget,
-        ],
-      );
-    }
-
-    // State 4: Items available (including during pull-to-refresh or after a
-    // failed refresh, keeping previous items visible) -> header + rows + footer.
-    final hasHeader = header != null;
-    final itemCount = (hasHeader ? 1 : 0) + paged.items.length + 1;
-
-    return SuperListView.builder(
-      controller: effectiveScrollController,
-      listController: effectiveListController,
-      padding: padding,
-      physics: const AlwaysScrollableScrollPhysics(),
-      itemCount: itemCount,
-      itemBuilder: (context, rawIndex) {
-        if (hasHeader) {
-          if (rawIndex == 0) return header!;
-          rawIndex -= 1;
-        }
-        if (rawIndex < paged.items.length) {
-          final item = paged.items[rawIndex];
-          Widget child = itemBuilder(context, rawIndex, item);
-          if (onDismissItem != null) {
-            child = Dismissible(
-              key: ValueKey<Object?>(itemKey != null ? itemKey!(item) : item),
-              background: ColoredBox(
-                color: Theme.of(context).colorScheme.error,
-              ),
-              confirmDismiss: (_) =>
-                  onConfirmDismissItem?.call(context, rawIndex, item) ??
-                  Future.value(true),
-              onDismissed: (_) => onDismissItem!(context, rawIndex, item),
-              child: child,
-            );
-          }
-          return child;
-        }
-        return _buildFooter(context, paged, lastExtentAfter.value);
-      },
+  Widget _buildRow(BuildContext context, int index, T item) {
+    final child = itemBuilder(context, index, item);
+    if (onDismissItem == null) return child;
+    return Dismissible(
+      key: ValueKey<Object?>(itemKey != null ? itemKey!(item) : item),
+      background: ColoredBox(color: Theme.of(context).colorScheme.error),
+      confirmDismiss: (_) =>
+          onConfirmDismissItem?.call(context, index, item) ??
+          Future.value(true),
+      onDismissed: (_) => onDismissItem!(context, index, item),
+      child: child,
     );
   }
 
-  Widget _buildFooter(
-    BuildContext context,
-    PagedState<T, dynamic> paged,
-    double? extentAfter,
-  ) {
-    // Footer 1: Page load failed -> retryable error card.
-    if (paged.loadMoreError != null) {
+  Widget _buildFooter(BuildContext context, PagedState<T, dynamic>? paged) {
+    // 1. Initial load in progress (no data yet).
+    if (paged == null) return const _FooterSpinner(padding: 16);
+    // 2. Subsequent page load failed -> retryable error card.
+    if (paged.loadMoreFailure case final failure?) {
       return _LoadMoreErrorCard(
-        error: paged.loadMoreError!,
-        stackTrace: paged.loadMoreStackTrace,
+        error: failure.error,
+        stackTrace: failure.stackTrace,
         onRetry: onLoadMore,
       );
     }
-    // Footer 2: Loading next page (or about to auto-continue an under-filled
-    // viewport) -> keep the spinner steady without flickering between pages.
-    final pendingAutoLoad = paged.hasMore &&
-        (extentAfter == null || extentAfter < _kLoadMoreThreshold);
-    if (paged.isLoadingMore || pendingAutoLoad) {
-      return Padding(
-        padding: const EdgeInsets.all(8),
-        child: Center(child: PlatformCircularProgressIndicator()),
-      );
-    }
-    // Footer 3: No more pages -> end-of-list indicator.
-    if (!paged.hasMore && endWidget != null) {
-      return endWidget!;
-    }
-    // Footer 4: More pages exist well below the viewport -> reserve no space.
-    return const SizedBox.shrink();
+    // 3. Footer is only built near the bottom, so hasMore implies loading soon.
+    if (paged.hasMore || paged.isLoadingMore) return const _FooterSpinner();
+    // 4. Ended with no items -> empty view.
+    if (paged.items.isEmpty) return emptyWidget ?? const SizedBox.shrink();
+    // 5. Ended with items -> end-of-list indicator.
+    return endWidget ?? const SizedBox.shrink();
+  }
+}
+
+class _FooterSpinner extends StatelessWidget {
+  final double padding;
+
+  const _FooterSpinner({this.padding = 8});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.all(padding),
+      child: Center(child: PlatformCircularProgressIndicator()),
+    );
   }
 }
 
