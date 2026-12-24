@@ -88,9 +88,11 @@ class EmptyClassroomRepository extends BaseRepositoryWithDio {
       int end;
       if (i != classroomIds.length - 1) {
         final nextClassroom = classroomIds[i + 1];
-        end = response.data!.indexOf("\"r${nextClassroom['id']}\"");
+        end = response.data!.indexOf("\"r${nextClassroom['id']}\"", start);
       } else {
-        end = response.data!.indexOf("innerHTML");
+        // The page header also contains "innerHTML" in its scripts, so only
+        // look for the end marker after the last classroom has started.
+        end = response.data!.indexOf("innerHTML", start);
       }
       final html = response.data!.substring(start, end);
       final patternForSeats = RegExp(r'>(\d+)<');
