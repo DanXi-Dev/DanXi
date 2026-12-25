@@ -105,10 +105,7 @@ class EduServiceRepository extends BaseRepositoryWithDio {
         () => FudanApiException(options.uri.toString()),
       );
       final soup = BeautifulSoup(data);
-      // Use this selector to filter out finished exams.
-      final elements = soup.findAll(
-        "table.exam-table tbody tr:not(.tr-empty):not([data-finished=\"true\"])",
-      );
+      final elements = soup.findAll("table.exam-table tbody tr:not(.tr-empty)");
 
       final exams = elements
           .map((element) => element.findAll("td"))
@@ -264,7 +261,11 @@ class SemesterInfo {
   final String schoolYear;
   final SemesterSeason season;
 
-  SemesterInfo(this.semesterId, this.schoolYear, this.season);
+  final DateTime? startDate;
+  final DateTime? endDate;
+
+  SemesterInfo(this.semesterId, this.schoolYear, this.season,
+      {this.startDate, this.endDate});
 
   /// Example:
   ///
@@ -293,7 +294,13 @@ class SemesterInfo {
       seasonNullable,
       () => FudanApiException(name),
     );
-    return SemesterInfo(id, schoolYear, season);
+    return SemesterInfo(
+      id,
+      schoolYear,
+      season,
+      startDate: DateTime.tryParse(json['startDate'] ?? ''),
+      endDate: DateTime.tryParse(json['endDate'] ?? ''),
+    );
   }
 
   factory SemesterInfo.fromLessonSearchElement(Bs4Element element) {
@@ -355,10 +362,11 @@ class SemesterInfo {
     return (schoolYear, season);
   }
 
-  bool matchName(String name) {
-    final yearAndSeason = _parseYearAndSeason(name);
-    final (schoolYear, season) = yearAndSeason;
-    return this.schoolYear == schoolYear && this.season == season;
+  /// Exam dates include both the first and last day of the semester.
+  bool matchesExamDate(String value) {
+    final date = DateTime.tryParse(value);
+    if (date == null || startDate == null || endDate == null) return false;
+    return !date.isBefore(startDate!) && !date.isAfter(endDate!);
   }
 
   String get calendarYear {
@@ -396,129 +404,31 @@ class Exam {
     this.note,
   );
 
-  /// Get user's exam list
-  ///
-  /// ## API Detail
-  ///
-  /// This API uses the neo authentication to fetch exam information from the new endpoint.
-  /// The new endpoint returns HTML with an exam table.
-  ///
-  /// - Returns: A list of ``Exam``, including both finished and upcoming exams
-  ///
-  /// Exam status:
-  /// - Exams with class "finished hide" are completed exams
-  /// - Exams with class "unfinished" are upcoming/pending exams
-  ///
-  /// ## Example HTML Response:
-  /// ```html
-  /// <tr data-finished="false" class="unfinished">
-  ///     <td>
-  ///         <div class="time">2026-01-04 08:30~10:30</div>
-  ///         <div>
-  ///             <span>邯郸校区</span>
-  ///             <span>H邯郸校区第六教学楼</span>
-  ///             <span>H6506</span>
-  ///         </div>
-  ///     </td>
-  ///     <td>
-  ///         <div>
-  ///             <span>数字集成电路设计原理(H) </span>
-  ///             <span>ICSE30021h.01 </span>
-  ///             <span>（闭卷） </span>
-  ///         </div>
-  ///         <div>
-  ///             <span class="tag-span type2">期末</span>
-  ///         </div>
-  ///     </td>
-  ///     <td>请携带学生证或一卡通，待考试时核查。</td>
-  ///     <td>未结束</td>
-  /// </tr>
-  /// <tr data-finished="true" class="finished hide">
-  ///     <td>
-  ///         <div class="time ">2025-11-11 13:00~15:00</div>
-  ///         <div>
-  ///             <span>邯郸校区</span>
-  ///             <span>H邯郸校区第二教学楼</span>
-  ///             <span>H2115</span>
-  ///         </div>
-  ///     </td>
-  ///     <td>
-  ///         <div>
-  ///             <span>半导体器件原理(H) </span>
-  ///             <span>ICSE30020h.01 </span>
-  ///             <span>（半开卷） </span>
-  ///         </div>
-  ///         <div>
-  ///             <span class="tag-span type1">期中</span>
-  ///         </div>
-  ///     </td>
-  ///     <td>请携带学生证或一卡通，待考试时核查。</td>
-  ///     <td>已结束</td>
-  /// </tr>
-  /// ```
+  /// Parses a 4-column `<tr>` from `fdjwgl` exam-arrange HTML:
+  /// - `cells[0]`: course name, course ID, optional `（category）`, and `span.tag-span` exam type
+  /// - `cells[1]`: `<div class="time">` containing `YYYY-MM-DD HH:mm[~HH:mm]`
+  /// - `cells[2]`: venue spans (campus, building, room, seat)
+  /// - `cells[3]`: exam note
   factory Exam.fromJwglHtml(List<Bs4Element> cells) {
-    String? courseId;
-    String? courseName;
-    String? type;
-    String? category;
-    String? date;
-    String? time;
-    String? location;
-    String note;
+    final course = cells[0].findAll('span');
+    // Optional exam category (e.g. "（闭卷）"); absent rows fall through to ''.
+    final category = course.length > 2 ? course[2].text.trim() : '';
+    final time = cells[1].find('div.time')?.text.trimAndNormalizeWhitespace();
+    final parts = time?.split(' ') ?? const <String>[];
+    final venue = cells[2].findAll('span');
 
-    final firstCell = cells[0];
-    final timeDiv = firstCell.find("div.time");
-    final timeText = timeDiv?.text.trimAndNormalizeWhitespace();
-    if (timeText != null) {
-      final timeComponents = timeText.split(" ");
-      if (timeComponents.length >= 2) {
-        date = timeComponents[0];
-        time = timeComponents[1];
-      }
-
-      final spans = firstCell.findAll("span");
-      if (spans.length > 2) {
-        location = spans[2].text.trimAndNormalizeWhitespace();
-      }
-    }
-
-    // Course information
-    final secondCell = cells[1];
-    final firstDiv = secondCell.find("div");
-    final spans = firstDiv?.findAll("span");
-    if (spans != null && spans.length >= 3) {
-      courseName = spans[0].text.trimAndNormalizeWhitespace();
-      courseId = spans[1].text.trimAndNormalizeWhitespace();
-
-      final categoryText = spans[2].text.trimAndNormalizeWhitespace();
-      if (categoryText.startsWith("（") && categoryText.endsWith("）")) {
-        category = categoryText.substring(1, categoryText.length - 1).trim();
-      }
-    }
-
-    // Exam type
-    final divs = secondCell.findAll("div");
-    if (divs.length >= 2) {
-      final typeSpan = divs[1].find("span");
-      final typeText = typeSpan?.text.trimAndNormalizeWhitespace();
-      if (typeText != null) {
-        type = typeText.trim();
-      }
-    }
-
-    note = cells[2].text.trimAndNormalizeWhitespace();
-
-    final exam = Exam(
-      courseId.toString(),
-      courseName.toString(),
-      type.toString(),
-      date.toString(),
-      time.toString(),
-      location.toString(),
-      category.toString(),
-      note,
+    return Exam(
+      course.length > 1 ? course[1].text.trim() : '', // course ID
+      course.isNotEmpty ? course.first.text.trim() : '', // course name
+      cells[0].find('span.tag-span')?.text.trim() ?? '', // exam type (e.g. 期末/期中)
+      parts.isNotEmpty ? parts.first : '', // exam date
+      parts.length > 1 ? parts[1] : '', // exam time or range
+      venue.length > 2 ? venue[2].text.trim() : '', // classroom
+      category.startsWith('（') && category.endsWith('）')
+          ? category.substring(1, category.length - 1).trim()
+          : '', // test category
+      cells[3].text.trimAndNormalizeWhitespace(), // note
     );
-    return exam;
   }
 }
 
