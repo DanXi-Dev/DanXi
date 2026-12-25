@@ -16,6 +16,7 @@
  */
 
 import 'package:dan_xi/util/shared_preferences.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +28,8 @@ void main() {
   final secureValues = <String, String>{};
   final calls = <String>[];
   var upgradeState = 'legacyDataUnreadable';
+  var upgradeReason = 'missingKeyMaterial';
+  String? migrateWithBackup;
   var rawPreferencesEmptyWhenDeletingSecureStorage = false;
 
   setUp(() {
@@ -34,6 +37,7 @@ void main() {
     secureValues.clear();
     calls.clear();
     upgradeState = 'legacyDataUnreadable';
+    upgradeReason = 'missingKeyMaterial';
     rawPreferencesEmptyWhenDeletingSecureStorage = false;
     SharedPreferences.setMockInitialValues({'stale_ciphertext': 'unreadable'});
 
@@ -46,8 +50,8 @@ void main() {
             case 'checkUpgradeStatus':
               return <String, Object>{
                 'state': upgradeState,
-                'reason': upgradeState == 'ok' ? 'none' : 'missingKeyMaterial',
-                'entryCount': upgradeState == 'ok' ? 0 : 1,
+                'reason': upgradeState == 'ok' ? 'none' : upgradeReason,
+                'entryCount': upgradeState == 'ok' ? secureValues.length : 1,
                 'willDiscardOnNextAccess': upgradeState != 'ok',
               };
             case 'deleteAll':
@@ -58,6 +62,7 @@ void main() {
               secureValues.clear();
               return null;
             case 'read':
+              migrateWithBackup = arguments['options']['migrateWithBackup'];
               return secureValues[arguments['key']];
             case 'write':
               secureValues[arguments['key'] as String] =
@@ -97,6 +102,30 @@ void main() {
       expect(calls.where((call) => call == 'deleteAll'), hasLength(1));
     },
   );
+
+  test('preserves readable preferences without algorithm markers', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    upgradeState = 'ok';
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await XSharedPreferences.getInstance();
+    expect(migrateWithBackup, 'false');
+    await preferences.setString('theme', 'dark');
+
+    upgradeState = 'legacyDataUnreadable';
+    upgradeReason = 'missingAlgorithmMarkers';
+    XSharedPreferences.resetForTesting(isAndroid: true);
+    final restored = await XSharedPreferences.getInstance();
+
+    expect(restored.getString('theme'), 'dark');
+    expect(migrateWithBackup, 'false');
+    expect(calls, isNot(contains('deleteAll')));
+
+    upgradeState = 'ok';
+    XSharedPreferences.resetForTesting(isAndroid: true);
+    await XSharedPreferences.getInstance();
+    expect(migrateWithBackup, 'true');
+  });
 
   test(
     'discards orphaned encrypted preferences before creating a key',

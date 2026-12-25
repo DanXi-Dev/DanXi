@@ -79,10 +79,11 @@ class XSharedPreferences {
     try {
       final instance = XSharedPreferences._();
       final sharedPreferences = await SharedPreferences.getInstance();
-      // Recover storage upgrades that explicitly report lost key material.
-      await instance._recoverFromUnreadableSecureStorage(sharedPreferences);
-
-      String? key = await instance._keyStore.read(key: KEY_CIPHER);
+      final options = await instance._prepareSecureStorage(sharedPreferences);
+      String? key = await instance._keyStore.read(
+        key: KEY_CIPHER,
+        aOptions: options,
+      );
       if (key == null) {
         // A backup restore can leave only ciphertext behind while secure
         // storage is empty, which is not reported as upgrade data loss.
@@ -170,13 +171,23 @@ class XSharedPreferences {
     }
   }
 
-  Future<void> _recoverFromUnreadableSecureStorage(
+  Future<AndroidOptions?> _prepareSecureStorage(
     SharedPreferences sharedPreferences,
   ) async {
-    if (!_isAndroid) return;
+    if (!_isAndroid) return null;
 
     final status = await _keyStore.checkUpgradeStatus();
-    if (!status.hasDataLoss) return;
+    // With backup migration enabled, flutter_secure_storage 11.1.1 skips
+    // writing algorithm markers even when the key is readable.
+    final empty =
+        status.state == SecureStorageUpgradeState.ok && status.entryCount == 0;
+    final missingMarkers =
+        status.state == SecureStorageUpgradeState.legacyDataUnreadable &&
+        status.reason == SecureStorageUpgradeReason.missingAlgorithmMarkers;
+    if (empty || missingMarkers) {
+      return const AndroidOptions(migrateWithBackup: false);
+    }
+    if (!status.hasDataLoss) return null;
 
     debugPrint(
       "Resetting unreadable secure preferences after storage upgrade: "
@@ -188,6 +199,7 @@ class XSharedPreferences {
     // through this class, so reset the whole namespace with secure storage.
     await _clearSharedPreferences(sharedPreferences);
     await _keyStore.deleteAll();
+    return null;
   }
 
   @visibleForTesting
