@@ -88,7 +88,7 @@ Future<List<Exam>> examList(Ref ref) async {
 Future<List<Exam>> examListInSemester(Ref ref, SemesterInfo semester) async {
   final exams = await ref.watch(examListProvider.future);
   final examsInSemester = exams
-      .where((exam) => semester.matchName(exam.date))
+      .where((exam) => semester.matchesExamDate(exam.date))
       .toList(growable: false);
   if (examsInSemester.isEmpty) {
     throw SemesterNoExamException();
@@ -427,6 +427,7 @@ class ExamList extends HookConsumerWidget {
       // Only show GPA card for undergraduate students
       widgets.add(_buildGpaCard(context, ref));
     }
+    if (scores.isEmpty) widgets.add(_getNoDataWidget(context));
     for (var value in scores) {
       widgets.add(_buildCardGrade(value, context));
     }
@@ -581,7 +582,7 @@ class ExamList extends HookConsumerWidget {
     for (var value in exams) {
       if (value.testCategory.trim() == "论文" ||
           value.testCategory.trim() == "其他" ||
-          value.type != "期末考试") {
+          !value.type.startsWith('期末')) {
         secondaryWidgets.add(_buildCardHybrid(context, value, scores));
       } else {
         widgets.add(_buildCardHybrid(context, value, scores));
@@ -595,7 +596,8 @@ class ExamList extends HookConsumerWidget {
         secondaryWidgets.add(_buildCardGrade(element, context));
       }
     }
-    return widgets + secondaryWidgets;
+    // Omit the section divider when no secondary items were added.
+    return secondaryWidgets.length == 1 ? widgets : widgets + secondaryWidgets;
   }
 
   Widget _getNoDataWidget(BuildContext context) =>
@@ -620,6 +622,7 @@ class ExamList extends HookConsumerWidget {
     for (var element in examList) {
       if (element.date.trim().isNotEmpty && element.time.trim().isNotEmpty) {
         try {
+          final times = element.time.split('~');
           cal.addElement(IEvent(
             summary: element.name,
             location: element.location,
@@ -627,11 +630,8 @@ class ExamList extends HookConsumerWidget {
             description:
             "${element.testCategory} ${element.type}\n${element.note}",
             // toUtc: https://github.com/DanXi-Dev/DanXi/issues/522
-            start:
-            DateTime.parse('${element.date} ${element.time.split('~')[0]}')
-                .toUtc(),
-            end: DateTime.parse('${element.date} ${element.time.split('~')[1]}')
-                .toUtc(),
+            start: DateTime.parse('${element.date} ${times.first}').toUtc(),
+            end: DateTime.parse('${element.date} ${times.last}').toUtc(),
           ));
         } catch (ignored) {
           Noticing.showNotice(
