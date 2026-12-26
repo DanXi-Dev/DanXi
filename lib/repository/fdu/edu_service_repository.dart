@@ -35,6 +35,9 @@ class EduServiceRepository extends BaseRepositoryWithDio {
   static String getExamArrangeUrl(String studentId) =>
       'https://fdjwgl.fudan.edu.cn/student/for-std/exam-arrange/info/$studentId';
 
+  static String getGradeSheetSemesterIndexUrl(String studentId) =>
+      'https://fdjwgl.fudan.edu.cn/student/for-std/grade/sheet/semester-index/$studentId';
+
   static String getGradeSheetUrl(String studentId, String semester) =>
       'https://fdjwgl.fudan.edu.cn/student/for-std/grade/sheet/info/$studentId?semester=$semester';
 
@@ -117,6 +120,33 @@ class EduServiceRepository extends BaseRepositoryWithDio {
     });
   }
 
+  /// Load all semesters listed on the grade sheet, including semesters without
+  /// course-table entries (e.g. summer semesters with recognized credits).
+  Future<List<SemesterInfo>> loadGradeSemesters(String studentId) async {
+    final options = RequestOptions(
+      method: "GET",
+      path: getGradeSheetSemesterIndexUrl(studentId),
+    );
+    return FudanSession.request(options, (res) {
+      final String data = require(
+        res.data,
+        () => FudanApiException(options.uri.toString()),
+      );
+      final soup = BeautifulSoup(data);
+      return soup
+          .findAll("select#semester option[value]")
+          .map((element) {
+            try {
+              return SemesterInfo.fromLessonSearchElement(element);
+            } on FudanApiException {
+              return null;
+            }
+          })
+          .nonNulls
+          .toList(growable: false);
+    });
+  }
+
   Future<List<ExamScore>> loadExamScoreList(
     String studentId,
     String semesterId,
@@ -135,16 +165,14 @@ class EduServiceRepository extends BaseRepositoryWithDio {
         () => FudanApiException(jsonEncode(data)),
       );
       final List<dynamic> grades = require(
-        semesterId2StudentGrades[semesterId],
+        semesterId2StudentGrades[semesterId] ?? const [],
         () => FudanApiException(jsonEncode(semesterId2StudentGrades)),
       );
 
-      final scores = grades
+      return grades
           .whereType<Map<String, dynamic>>()
           .map((grade) => ExamScore.fromJwglJson(grade))
           .toList(growable: false);
-
-      return scores;
     });
   }
 
@@ -436,11 +464,10 @@ class ExamScore {
   final String id;
   final String name;
   final String type;
-  final String credit;
   final String level;
   final String? score;
 
-  ExamScore(this.id, this.name, this.type, this.credit, this.level, this.score);
+  ExamScore(this.id, this.name, this.type, this.level, this.score);
 
   factory ExamScore.fromJwglJson(Map<String, dynamic> json) {
     // It can be null too.
@@ -455,15 +482,16 @@ class ExamScore {
     final String? gaGrade = json["gaGrade"];
     // PNP courses have no GP.
     final num? gp = json["gp"];
-    final score = ExamScore(
-      (lessonCode ?? courseCode).toString(),
-      (courseName ?? courseNameEn).toString(),
-      (courseModuleTypeName ?? courseType).toString(),
-      null.toString(),
-      gaGrade.toString(),
+    return ExamScore(
+      (lessonCode?.isNotEmpty == true ? lessonCode : courseCode) ?? '',
+      (courseName?.isNotEmpty == true ? courseName : courseNameEn) ?? '',
+      (courseModuleTypeName?.isNotEmpty == true
+              ? courseModuleTypeName
+              : courseType) ??
+          '',
+      gaGrade ?? '',
       gp?.toString(),
     );
-    return score;
   }
 
   /// NOTE: Result's [type] is year + semester(e.g. "2020-2021 2"),
@@ -487,14 +515,12 @@ class ExamScore {
     final String? year = json[1];
     final String? yearAndSeason = json[2];
     final String? name = json[3];
-    final num? credit = json[4];
     final String? level = json[5];
     final num? scoreNum = json[6];
     final examScore = ExamScore(
       id.toString(),
       name.toString(),
       (yearAndSeason ?? year).toString(),
-      credit.toString(),
       level.toString(),
       scoreNum?.toString() ?? "",
     );
@@ -518,7 +544,6 @@ class ExamScore {
     final String id = json['KCDM']?.toString() ?? '';
     final String name = json['KCMC']?.toString() ?? '';
     final String type = json['KCLBMC']?.toString() ?? '';
-    final num? credit = json['XF'];
     final String level = json['CJ']?.toString() ?? '';
     final num? gpa = json['JDZ'];
 
@@ -526,7 +551,6 @@ class ExamScore {
       id,
       name,
       type,
-      credit?.toString() ?? '',
       level,
       gpa?.toString(),
     );

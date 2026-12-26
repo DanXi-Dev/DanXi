@@ -16,7 +16,6 @@
  */
 
 import 'dart:io';
-import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:dan_xi/generated/l10n.dart';
@@ -25,6 +24,7 @@ import 'package:dan_xi/provider/state_provider.dart' as sp;
 import 'package:dan_xi/repository/fdu/data_center_repository.dart';
 import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
 import 'package:dan_xi/repository/fdu/graduate_exam_repository.dart';
+import 'package:dan_xi/repository/fdu/time_table_repository.dart';
 import 'package:dan_xi/util/master_detail_view.dart';
 import 'package:dan_xi/util/noticing.dart';
 import 'package:dan_xi/util/platform_universal.dart';
@@ -42,8 +42,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../../repository/fdu/time_table_repository.dart';
-
 part 'exam_detail.g.dart';
 
 @Riverpod(keepAlive: true)
@@ -56,6 +54,34 @@ Future<String> studentId(Ref ref) async {
   final semesterBundle = await ref.watch(semesterBundleProvider.future);
   return EduServiceRepository.getInstance()
       .loadStudentId(semesterBundle.defaultSemesterId);
+}
+
+@Riverpod(keepAlive: true)
+Future<SemesterBundle> examSemesters(Ref ref) async {
+  // 1. Fetch semester list from course-table API.
+  final bundle = await ref.watch(semesterBundleProvider.future);
+  try {
+    // 2. Fetch semester list from grade-sheet API.
+    final id = await ref.watch(studentIdProvider.future);
+    final gradeSemesters =
+        await EduServiceRepository.getInstance().loadGradeSemesters(id);
+        
+    // 3. Merge and sort the two lists.
+    final byId = {
+      for (final s in gradeSemesters) s.semesterId: s,
+      // Prefer course-table entries to keep startDate/endDate for exam matching.
+      for (final s in bundle.semesters) s.semesterId: s,
+    };
+    final merged = byId.values.toList()
+      ..sort((a, b) {
+        final year = a.schoolYear.compareTo(b.schoolYear);
+        return year != 0 ? year : a.season.index.compareTo(b.season.index);
+      });
+    return SemesterBundle(merged, bundle.defaultSemesterId, bundle.startDates);
+  } catch (_) {
+    // Fall back to course-table semesters if grade-sheet semester list fails.
+    return bundle;
+  }
 }
 
 // Automatic retry is introduced in 3.0.0, so we are customizing the `retry`
@@ -148,7 +174,7 @@ class ExamList extends HookConsumerWidget {
       return _buildGraduateView(context, ref);
     }
 
-    final semesterBundle = ref.watch(semesterBundleProvider);
+    final examSemesters = ref.watch(examSemestersProvider);
     final currentSemesterIndex = useState<int?>(null);
     final currentExamRef = useState<List<Exam>?>(null);
 
@@ -178,9 +204,9 @@ class ExamList extends HookConsumerWidget {
           ],
         ),
         body: SafeArea(
-          child: switch (semesterBundle) {
+          child: switch (examSemesters) {
             AsyncData(:final value) => _loadExamGradeHybridView(
-                context, ref, value.semesters, currentSemesterIndex,
+                context, ref, value, currentSemesterIndex,
                 currentExamRef: currentExamRef),
             AsyncError() => _loadGradeViewFromDataCenter(context, ref),
             _ => Center(child: PlatformCircularProgressIndicator()),
@@ -217,11 +243,32 @@ class ExamList extends HookConsumerWidget {
     );
   }
 
-  Widget _loadExamGradeHybridView(BuildContext context, WidgetRef ref,
-      List<SemesterInfo> semesters, ValueNotifier<int?> currentSemesterIndex,
+  Widget _loadExamGradeHybridView(
+      BuildContext context,
+      WidgetRef ref,
+      SemesterBundle semesterBundle,
+      ValueNotifier<int?> currentSemesterIndex,
       {ValueNotifier<List<Exam>?>? currentExamRef}) {
+    final semesters = semesterBundle.semesters;
+
+    var resolvedIndex = currentSemesterIndex.value;
+    if (resolvedIndex == null) {
+      // Resolve the current semester as the default selection.
+      final now = DateTime.now();
+      resolvedIndex = semesters.lastIndexWhere(
+        (s) => s.startDate != null && !s.startDate!.isAfter(now),
+      );
+      if (resolvedIndex < 0) {
+        resolvedIndex = semesters.indexWhere(
+            (s) => s.semesterId == semesterBundle.defaultSemesterId);
+      }
+      if (resolvedIndex < 0) {
+        resolvedIndex = semesters.length - 1;
+      }
+    }
+    
     final currentSemesterIndexValue =
-        currentSemesterIndex.value ?? max(semesters.length - 2, 0);
+        resolvedIndex.clamp(0, semesters.length - 1);
     final currentSemester = semesters[currentSemesterIndexValue];
     final semesterId = currentSemester.semesterId;
 
@@ -244,27 +291,17 @@ class ExamList extends HookConsumerWidget {
         body = exams.isEmpty
             ? _buildGradeLayout(context, ref, scores, semesterId)
             : _buildHybridLayout(context, ref, exams, scores, semesterId);
-      // There are some exams in this semester, but no score has been published
-      case (AsyncData(value: final exams), AsyncError(error: final scoreError))
-          when scoreError is RangeError:
-        body = _buildHybridLayout(context, ref, exams, const [], semesterId);
       // There is no exam in this semester, but never mind, we are still loading scores
       case (AsyncError(:final error), AsyncLoading())
           when error is SemesterNoExamException:
         body = Center(child: PlatformCircularProgressIndicator());
-      // There is no exam in this semester, but we indeed have scores!
+      // There is no exam in this semester, show scores (or empty state)
       case (AsyncError(:final error), AsyncData(value: final scores))
           when error is SemesterNoExamException:
         body = _buildGradeLayout(context, ref, scores, semesterId);
-      // There is no exam in this semester, and no scores have been published
-      case (
-            AsyncError(error: final examError),
-            AsyncError(error: final scoreError)
-          )
-          when examError is SemesterNoExamException && scoreError is RangeError:
-        body = _getNoDataWidget(context);
       // Other cases, such as loading or error
-      case (AsyncError(:final error, :final stackTrace), _):
+      case (AsyncError(:final error, :final stackTrace), _)
+          when error is! SemesterNoExamException:
         body = ErrorPageWidget.buildWidget(
           context,
           error,
@@ -272,12 +309,8 @@ class ExamList extends HookConsumerWidget {
           onTap: reloadData,
         );
       case (_, AsyncError(:final error, :final stackTrace)):
-        if (error is RangeError) {
-          body = _getNoDataWidget(context);
-        } else {
-          body = ErrorPageWidget.buildWidget(context, error,
-              stackTrace: stackTrace, onTap: reloadData);
-        }
+        body = ErrorPageWidget.buildWidget(context, error,
+            stackTrace: stackTrace, onTap: reloadData);
       default:
         body = Center(child: PlatformCircularProgressIndicator());
     }
@@ -467,12 +500,9 @@ class ExamList extends HookConsumerWidget {
 
   Widget _buildCardHybrid(
       BuildContext context, Exam value, List<ExamScore> scores) {
-    ExamScore? score;
-    try {
-      score = scores.firstWhere((element) => element.id == value.id);
-    } catch (_) {
-      // If we cannot find such an element, we will just return null.
-    }
+    final score = value.id.isNotEmpty
+        ? scores.firstWhereOrNull((element) => element.id == value.id)
+        : null;
     return Card(
       child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
@@ -592,7 +622,7 @@ class ExamList extends HookConsumerWidget {
     // Some courses do not require an exam but also have given their scores.
     // Append these courses to the bottom of the list.
     for (var element in scores) {
-      if (exams.every((exam) => exam.id != element.id)) {
+      if (element.id.isEmpty || exams.every((exam) => exam.id != element.id)) {
         secondaryWidgets.add(_buildCardGrade(element, context));
       }
     }
