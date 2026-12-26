@@ -173,6 +173,113 @@ class BrowserUtil {
 
     return completer.future;
   }
+
+  /// Builds JavaScript to auto-fill and submit the legacy UIS login page.
+  static String _buildUisLoginJavaScript(PersonInfo info) =>
+      '''try{
+            document.getElementById('username').value = ${jsonEncode(info.id!)};
+            document.getElementById('password').value = ${jsonEncode(info.password!)};
+            document.forms[0].submit();
+        }
+        catch (e) {
+            try{
+                document.getElementById('mobileUsername').value = ${jsonEncode(info.id!)};
+                document.getElementById('mobilePassword').value = ${jsonEncode(info.password!)};
+                document.forms[0].submit();
+            }
+            catch (e) {
+                console.log("Danta: Failed to auto login UIS", e);
+            }
+        }''';
+
+  /// Builds JavaScript to auto-fill and submit both desktop (`/ac/`) and
+  /// mobile (`/ac-h5/`) `id.fudan.edu.cn` login pages.
+  static String _buildIdLoginJavaScript(PersonInfo info) => '''(() => {
+        if (window.__dantaIdAutoLoginStarted) return;
+        window.__dantaIdAutoLoginStarted = true;
+
+        const username = ${jsonEncode(info.id!)};
+        const password = ${jsonEncode(info.password!)};
+
+        const isVisible = (el) => {
+          if (!el) return false;
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+
+        const findElements = () => {
+          let usernameInput = document.getElementById('login-username');
+          let passwordInput = document.getElementById('login-password');
+
+          // Mobile `/ac-h5/` omits `id`/`name` on inputs, while desktop `/ac/`
+          // has a readonly `.el-input__inner` outside `form.login-form`.
+          if (!isVisible(usernameInput) || !isVisible(passwordInput)) {
+            const form = document.querySelector('form.login-form');
+            if (form) {
+              if (!isVisible(passwordInput)) {
+                passwordInput = Array.from(
+                  form.querySelectorAll('input[type="password"].el-input__inner')
+                ).find(isVisible) || null;
+              }
+              if (!isVisible(usernameInput)) {
+                usernameInput = Array.from(
+                  form.querySelectorAll('.el-form-item:not(.code-input) input.el-input__inner')
+                ).find((el) => el.type !== 'password' && !el.readOnly && isVisible(el)) || null;
+              }
+            }
+          }
+
+          const submitButton = document.querySelector('.el-button.content_submit');
+          if (!isVisible(usernameInput) || !isVisible(passwordInput) || !isVisible(submitButton)) {
+            return null;
+          }
+          return { usernameInput, passwordInput, submitButton };
+        };
+
+        const setInputValue = (input, value) => {
+          input.value = value;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+
+        let attempts = 0;
+        const maxAttempts = 50;
+
+        const tryLogin = () => {
+          try {
+            const elements = findElements();
+            if (!elements) {
+              if (++attempts < maxAttempts) {
+                setTimeout(tryLogin, 200);
+              }
+              return;
+            }
+
+            const { usernameInput, passwordInput, submitButton } = elements;
+            setInputValue(usernameInput, username);
+            setInputValue(passwordInput, password);
+
+            // Let Vue finish updating button disabled state before clicking.
+            setTimeout(() => {
+              try {
+                const codeInput = document.querySelector('form.login-form .code-input input.el-input__inner');
+                if (isVisible(codeInput)) return;
+                if (!submitButton.disabled) {
+                  submitButton.click();
+                }
+              } catch (e) {
+                console.log("Danta: Failed to submit auto login", e);
+              }
+            }, 0);
+          } catch (e) {
+            console.log("Danta: Failed to auto login", e);
+          }
+        };
+
+        tryLogin();
+      })();''';
 }
 
 class CustomInAppBrowser extends InAppBrowser {
@@ -209,52 +316,19 @@ class CustomInAppBrowser extends InAppBrowser {
     launchUrl(url, mode: LaunchMode.externalApplication);
   }
 
-  String uisLoginJavaScript(PersonInfo info) =>
-      '''try{
-            document.getElementById('username').value = ${jsonEncode(info.id!)};
-            document.getElementById('password').value = ${jsonEncode(info.password!)};
-            document.forms[0].submit();
-        }
-        catch (e) {
-            try{
-                document.getElementById('mobileUsername').value = ${jsonEncode(info.id!)};
-                document.getElementById('mobilePassword').value = ${jsonEncode(info.password!)};
-                document.forms[0].submit();
-            }
-            catch (e) {
-                console.log("Danta: Failed to auto login UIS", e);
-            }
-        }''';
-
-  String idLoginJavaScript(PersonInfo info) =>
-      '''try{
-            const usernameInput = document.getElementById('login-username');
-            usernameInput.value = ${jsonEncode(info.id!)};
-            usernameInput.dispatchEvent(new Event('input'));
-            
-            const passwordInput = document.getElementById('login-password');
-            passwordInput.value = ${jsonEncode(info.password!)};
-            passwordInput.dispatchEvent(new Event('input'));
-
-            document.querySelector('.el-button.content_submit').click();
-        }
-        catch (e) {
-            console.log("Danta: Failed to auto login UIS", e);
-        }''';
-
   @override
-  Future<dynamic> onLoadStop(url) async {
-    if (url
-            ?.toString()
-            .startsWith("https://uis.fudan.edu.cn/authserver/login") ==
-        true) {
+  Future<void> onLoadStop(WebUri? url) async {
+    final info = StateProvider.personInfo.value;
+    if (info == null || info.id == null || info.password == null) return;
+
+    final urlStr = url?.toString() ?? '';
+    if (urlStr.startsWith("https://uis.fudan.edu.cn/authserver/login")) {
       Future.delayed(const Duration(milliseconds: 1000)).then((_) =>
           webViewController?.evaluateJavascript(
-              source: uisLoginJavaScript(StateProvider.personInfo.value!)));
-    } else if (url?.toString().startsWith("https://id.fudan.edu.cn/") == true) {
-      Future.delayed(const Duration(milliseconds: 1000)).then((_) =>
-          webViewController?.evaluateJavascript(
-              source: idLoginJavaScript(StateProvider.personInfo.value!)));
+              source: BrowserUtil._buildUisLoginJavaScript(info)));
+    } else if (urlStr.startsWith("https://id.fudan.edu.cn/")) {
+      webViewController?.evaluateJavascript(
+          source: BrowserUtil._buildIdLoginJavaScript(info));
     }
   }
 
@@ -279,54 +353,20 @@ class AuthenticationInAppBrowser extends InAppBrowser {
     required this.webViewEnvironment,
   }) : super(webViewEnvironment: webViewEnvironment);
 
-  String _uisLoginJavaScript(PersonInfo info) =>
-      '''try{
-            document.getElementById('username').value = ${jsonEncode(info.id!)};
-            document.getElementById('password').value = ${jsonEncode(info.password!)};
-            document.forms[0].submit();
-        }
-        catch (e) {
-            try{
-                document.getElementById('mobileUsername').value = ${jsonEncode(info.id!)};
-                document.getElementById('mobilePassword').value = ${jsonEncode(info.password!)};
-                document.forms[0].submit();
-            }
-            catch (e) {
-                console.log("Danta: Failed to auto login UIS", e);
-            }
-        }''';
-
-  String _idLoginJavaScript(PersonInfo info) =>
-      '''try{
-            const usernameInput = document.getElementById('login-username');
-            usernameInput.value = ${jsonEncode(info.id!)};
-            usernameInput.dispatchEvent(new Event('input'));
-            
-            const passwordInput = document.getElementById('login-password');
-            passwordInput.value = ${jsonEncode(info.password!)};
-            passwordInput.dispatchEvent(new Event('input'));
-
-            document.querySelector('.el-button.content_submit').click();
-        }
-        catch (e) {
-            console.log("Danta: Failed to auto login", e);
-        }''';
-
   @override
   Future<void> onLoadStop(WebUri? url) async {
     final info = StateProvider.personInfo.value;
-    if (info == null) return;
+    if (info == null || info.id == null || info.password == null) return;
 
     final urlStr = url?.toString() ?? '';
 
     if (urlStr.startsWith('https://uis.fudan.edu.cn/authserver/login')) {
       Future.delayed(const Duration(milliseconds: 1000)).then((_) =>
           webViewController?.evaluateJavascript(
-              source: _uisLoginJavaScript(info)));
+              source: BrowserUtil._buildUisLoginJavaScript(info)));
     } else if (urlStr.startsWith('https://id.fudan.edu.cn/')) {
-      Future.delayed(const Duration(milliseconds: 1000)).then((_) =>
-          webViewController?.evaluateJavascript(
-              source: _idLoginJavaScript(info)));
+      webViewController?.evaluateJavascript(
+          source: BrowserUtil._buildIdLoginJavaScript(info));
     } else if (url?.host == targetHost) {
       // The user has completed 2FA and reached the target service.
       // Extract cookies and import them into FudanSession.
