@@ -6,35 +6,35 @@
             path="." />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureStorage" />
+            path="FlutterSecureStorage.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureKeyStorage" />
+            path="FlutterSecureKeyStorage.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureStorageConfiguration" />
+            path="FlutterSecureStorageConfiguration.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureStorageConfiguration:FlutterSecureStorage" />
+            path="FlutterSecureStorageConfiguration:FlutterSecureStorage.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSharedPreferences" />
+            path="FlutterSharedPreferences.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
             domain="sharedpref"
-            path="FlutterSecureStorage" />
+            path="FlutterSecureStorage.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureKeyStorage" />
+            path="FlutterSecureKeyStorage.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureStorageConfiguration" />
+            path="FlutterSecureStorageConfiguration.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSecureStorageConfiguration:FlutterSecureStorage" />
+            path="FlutterSecureStorageConfiguration:FlutterSecureStorage.xml" />
         <exclude
             domain="sharedpref"
-            path="FlutterSharedPreferences" />
+            path="FlutterSharedPreferences.xml" />
     </device-transfer>
 </data-extraction-rules>

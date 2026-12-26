@@ -17,7 +17,48 @@
 
 package io.github.w568w.dan_xi
 
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
+    private val recoveryExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val recovery = LegacySecureStorageRecovery(applicationContext)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            LEGACY_STORAGE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "recoverLegacyKey" -> {
+                    val key = call.argument<String>("key")
+                    if (key.isNullOrEmpty()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    recoveryExecutor.execute {
+                        val recovered = recovery.recoverKey(key)
+                        mainHandler.post { result.success(recovered) }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        recoveryExecutor.shutdown()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val LEGACY_STORAGE_CHANNEL =
+            "io.github.danxi_dev.dan_xi/legacy_secure_storage"
+    }
 }
