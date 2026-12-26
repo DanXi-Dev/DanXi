@@ -15,11 +15,9 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:auto_size_text/auto_size_text.dart';
-import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/time_table.dart';
 import 'package:dan_xi/widget/time_table/day_events.dart';
 import 'package:flutter/foundation.dart';
@@ -28,6 +26,8 @@ import 'package:flutter_layout_grid/flutter_layout_grid.dart';
 import 'package:intl/intl.dart';
 
 double kRatio = 0.8;
+
+typedef _PlacedBlock = ({ScheduleBlock block, int lane, int laneCount});
 
 /// A time table widget, usually used to show student's course schedule table.
 class ScheduleView extends StatefulWidget {
@@ -48,30 +48,28 @@ class ScheduleView extends StatefulWidget {
 }
 
 class ScheduleViewState extends State<ScheduleView> {
-  int _maxSlot = 0;
-
   @override
   Widget build(BuildContext context) {
-    Widget table;
+    int maxSlot = 0;
     for (var laneEvent in widget.laneEventsList) {
       for (var event in laneEvent.events) {
-        _maxSlot = max(_maxSlot, event.time.slot);
+        maxSlot = max(maxSlot, event.time.slot);
       }
     }
-    int cols = widget.laneEventsList.length + 1, rows = _maxSlot + 2;
-    table = LayoutGrid(
+    int cols = widget.laneEventsList.length + 1, rows = maxSlot + 2;
+    Widget table = LayoutGrid(
       columnSizes: List.filled(cols, 1.fr),
       rowSizes: List.filled(rows, auto),
-      children: _buildTable(cols, rows),
+      children: _buildTable(cols, rows, maxSlot),
     );
     return MediaQuery.removePadding(
         context: context, removeTop: true, child: table);
   }
 
-  List<Widget> _buildTable(int cols, int rows) {
+  List<Widget> _buildTable(int cols, int rows, int maxSlot) {
     double ratio = kRatio * (DateTime.daysPerWeek + 1) / cols;
 
-    List<Widget?> result = List.generate(
+    List<Widget> result = List.generate(
         cols * rows,
         (index) => Container(
               margin: const EdgeInsets.all(2),
@@ -88,7 +86,7 @@ class ScheduleViewState extends State<ScheduleView> {
         .withGridPlacement(columnStart: 0, rowStart: 0);
 
     // Build time indicator
-    for (int slot = 0; slot <= _maxSlot; slot++) {
+    for (int slot = 0; slot <= maxSlot; slot++) {
       String startTime = DateFormat("HH:mm")
           .format(TimeTable.kCourseSlotStartTime[slot].toExactTime());
       String endTime = DateFormat("HH:mm").format(TimeTable
@@ -146,146 +144,217 @@ class ScheduleViewState extends State<ScheduleView> {
         ),
       ).withRatio(ratio).withGridPlacement(columnStart: day + 1, rowStart: 0);
 
-      convertToBlock(widget.laneEventsList[day].events).forEach((element) {
-        result[1 + day + cols * (element.firstSlot + 1)] =
-            _buildScheduleBlock(element)
-                .withRatio(ratio / element.slotSpan)
-                .withGridPlacement(
-                    columnStart: 1 + day,
-                    rowStart: element.firstSlot + 1,
-                    rowSpan: element.slotSpan);
-        for (int j = 1; j < element.slotSpan; j++) {
-          result[1 + day + cols * (element.firstSlot + 1 + j)] = null;
-        }
-      });
+      final placedBlocks = _assignLanes(
+          _mergeContiguousBlocks(widget.laneEventsList[day].events));
+      for (final placed in placedBlocks) {
+        result.add(
+          _buildScheduleBlock(
+            placed.block,
+            lane: placed.lane,
+            laneCount: placed.laneCount,
+          )
+              .withRatio(ratio / placed.block.slotSpan)
+              .withGridPlacement(
+                columnStart: 1 + day,
+                rowStart: placed.block.firstSlot + 1,
+                rowSpan: placed.block.slotSpan,
+              ),
+        );
+      }
     }
-    result.removeWhere((element) => element == null);
-    return result.map((e) => e!).toList();
+    return result;
   }
 
-  List<ScheduleBlock> convertToBlock(List<Event> list) {
-    List<ScheduleBlock> result = list.map((e) => ScheduleBlock(e)).toList();
-    bool flag = true;
-
+  /// Merge adjacent single-slot [Event]s of the same course into contiguous [ScheduleBlock] spans, deduplicating repeated slots.
+  List<ScheduleBlock> _mergeContiguousBlocks(List<Event> list) {
     bool isSameCourse(Course a, Course b) {
       if (a.courseName != b.courseName || a.roomName != b.roomName) {
         return false;
       }
       return listEquals(a.teacherNames, b.teacherNames);
     }
+    
+    // 1. Group the same courses into [groups].
+    final List<List<Event>> groups = [];
+    for (final event in list) {
+      final groupIndex = groups.indexWhere(
+          (group) => isSameCourse(group.first.course, event.course));
+      if (groupIndex == -1) {
+        groups.add([event]);
+      } else {
+        groups[groupIndex].add(event);
+      }
+    }
 
-    while (flag) {
-      flag = false;
-      for (int i = 0; i < result.length;) {
-        try {
-          ScheduleBlock neighboringBlock = result.firstWhere((element) {
-            int startSlot = element.firstSlot;
-            int endSlot = startSlot + element.slotSpan;
 
-            return isSameCourse(
-                    element.event.first.course, result[i].event.first.course) &&
-                ((result[i].firstSlot + result[i].slotSpan == startSlot) ||
-                    (result[i].firstSlot == endSlot));
-          });
-          flag = true;
-          ScheduleBlock thisBlock = result.removeAt(i);
-          neighboringBlock.firstSlot =
-              min(thisBlock.firstSlot, neighboringBlock.firstSlot);
-          neighboringBlock.slotSpan += thisBlock.slotSpan;
-        } catch (e) {
-          ++i;
+    final List<ScheduleBlock> blocks = [];
+    for (final group in groups) {
+      // 2. Deduplicate repeated slots (and sort the slots).
+      final seenSlots = <int>{};
+      final uniqueEvents = [
+        for (final event in group)
+          if (seenSlots.add(event.time.slot)) event,
+      ]..sort((a, b) => a.time.slot.compareTo(b.time.slot));
+      // 3. Merge adjacent slots into one [ScheduleBlock].
+      ScheduleBlock? current;
+      for (final event in uniqueEvents) {
+        if (current != null &&
+            current.firstSlot + current.slotSpan == event.time.slot) {
+          current.slotSpan++;
+        } else {
+          current = ScheduleBlock(event);
+          blocks.add(current);
         }
       }
     }
-    // Merge courses at the same time
-    flag = true;
-    while (flag) {
-      flag = false;
-      for (int i = 0; i < result.length;) {
-        try {
-          ScheduleBlock overlapBlock =
-              result.sublist(i + 1).firstWhere((element) {
-            return element.slotSpan == result[i].slotSpan &&
-                element.firstSlot == result[i].firstSlot;
-          });
-          flag = true;
-          ScheduleBlock thisBlock = result.removeAt(i);
-          overlapBlock.event.addAll(thisBlock.event);
-        } catch (e) {
-          ++i;
-        }
-      }
-    }
-
-    // Change the order of courses at the same time to ensure that the first course should be
-    // enabled if possible.
-    for (ScheduleBlock block in result) {
-      // Skip blocks that needn't be reordered
-      if (block.event.first.enabled ||
-          block.event.every((element) => !element.enabled)) {
-        continue;
-      }
-
-      Event firstEnabledCourse =
-          block.event.firstWhere((element) => element.enabled);
-      block.event.remove(firstEnabledCourse);
-      block.event.insert(0, firstEnabledCourse);
-    }
-    return result;
+    return blocks;
   }
 
-  Widget _buildScheduleBlock(ScheduleBlock block) {
-    Widget body;
-    if (block.event.length > 1) {
-      Course copiedCourse =
-          Course.fromJson(jsonDecode(jsonEncode(block.event.first.course)));
-      copiedCourse.courseName = copiedCourse.courseName! + S.current.and_more;
-      body = _buildCourseBody(copiedCourse, enabled: block.event.first.enabled);
-    } else {
-      body = _buildCourseBody(block.event.first.course,
-          enabled: block.event.first.enabled);
+  /// Splits overlapping blocks into side-by-side lanes within each overlap cluster.
+  List<_PlacedBlock> _assignLanes(List<ScheduleBlock> blocks) {
+    if (blocks.isEmpty) return const [];
+    
+    // 1. Deterministically sort blocks by start time, then length, then name.
+    blocks.sort((a, b) {
+      final startCmp = a.firstSlot.compareTo(b.firstSlot);
+      if (startCmp != 0) return startCmp;
+      final spanCmp = b.slotSpan.compareTo(a.slotSpan);
+      if (spanCmp != 0) return spanCmp;
+      return (a.event.first.course.courseName ?? '')
+          .compareTo(b.event.first.course.courseName ?? '');
+    });
+
+    final List<_PlacedBlock> placed = [];
+    // The [blocks] index of the first block in the current overlap cluster.
+    int clusterStartIndex = 0;
+    // Exclusive end slot of the latest-ending block in the current overlap cluster.
+    // Any subsequent block starting at or after this time slot starts a new cluster.
+    int clusterMaxEndSlot = blocks.first.firstSlot + blocks.first.slotSpan;
+    
+    // Assign each block in [startIndex, endIndex) to the first free lane,
+    // giving every block in the cluster the same total laneCount.
+    void flushCluster(int startIndex, int endIndex) {
+      final List<int> laneEnds = [];
+      final List<int> lanes = [];
+      for (int i = startIndex; i < endIndex; i++) {
+        final block = blocks[i];
+        int lane = laneEnds.indexWhere((end) => end <= block.firstSlot);
+        if (lane == -1) {
+          // Open a new lane if every existing lane ends after this course block.
+          lane = laneEnds.length;
+          laneEnds.add(block.firstSlot + block.slotSpan);
+        } else {
+          // Or extend an existing lane.
+          laneEnds[lane] = block.firstSlot + block.slotSpan;
+        }
+        lanes.add(lane);
+      }
+      final laneCount = laneEnds.length;
+      for (int i = 0; i < lanes.length; i++) {
+        placed.add((
+          block: blocks[startIndex + i],
+          lane: lanes[i],
+          laneCount: laneCount,
+        ));
+      }
     }
-    return InkWell(
+
+    for (int i = 1; i < blocks.length; i++) {
+      final block = blocks[i];
+      final blockEndSlot = block.firstSlot + block.slotSpan;
+      if (block.firstSlot >= clusterMaxEndSlot) {
+        // Case 1: The [block] is not overlapped with the current overlap cluster at all,
+        // flush the current cluster and start a new one.
+        flushCluster(clusterStartIndex, i);
+        clusterStartIndex = i;
+        clusterMaxEndSlot = blockEndSlot;
+      } else if (blockEndSlot > clusterMaxEndSlot) {
+        // Case 2: The [block] is overlapped with the current overlap cluster, AND
+        // it ends later than the end of current overlap cluster.
+        // Extends the end of current overlap cluster.
+        clusterMaxEndSlot = blockEndSlot;
+      }
+    }
+    flushCluster(clusterStartIndex, blocks.length);
+    return placed;
+  }
+
+  Widget _buildScheduleBlock(
+    ScheduleBlock block, {
+    required int lane,
+    required int laneCount,
+  }) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme cs = theme.colorScheme;
+    
+    // Give different lanes different colors.
+    final Color backgroundColor = block.event.first.enabled
+        ? [cs.secondary, cs.tertiary, cs.primary][lane % 3]
+        : theme.hintColor;
+        
+    final Color foregroundColor =
+        backgroundColor.computeLuminance() >= 0.5 ? Colors.black : Colors.white;
+    final TextStyle? textStyle =
+        theme.textTheme.labelSmall?.copyWith(color: foregroundColor);
+    final EdgeInsets margin = laneCount == 1
+        ? const EdgeInsets.all(2)
+        : EdgeInsets.fromLTRB(
+            lane == 0 ? 2 : 1,
+            2,
+            lane == laneCount - 1 ? 2 : 1,
+            2,
+          );
+    final Course course = block.event.first.course;
+    final String roomName = course.roomName ?? '';
+
+    Widget child = InkWell(
       onTap: () => widget.tapCallback?.call(block),
-      child: body,
+      child: Container(
+        margin: margin,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: backgroundColor,
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 2),
+            Flexible(
+              child: AutoSizeText(
+                course.courseName ?? '',
+                minFontSize: laneCount > 1 ? 9 : 12,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: textStyle?.copyWith(fontWeight: FontWeight.bold),
+              ),
+            ),
+            if (roomName.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Flexible(
+                child: AutoSizeText(
+                  roomName,
+                  minFontSize: laneCount > 1 ? 8 : 10,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: textStyle,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
-  }
+    if (laneCount == 1) return child;
 
-  Widget _buildCourseBody(Course course, {bool enabled = true}) {
-    final TextStyle? textStyle = Theme.of(context)
-        .textTheme
-        .labelSmall
-        ?.copyWith(
-            color: Theme.of(context).colorScheme.secondary.computeLuminance() >=
-                    0.5
-                ? Colors.black
-                : Colors.white);
-    return Container(
-      margin: const EdgeInsets.all(2),
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-          color: enabled
-              ? Theme.of(context).colorScheme.secondary
-              : Theme.of(context).hintColor,
-          borderRadius: BorderRadius.circular(2)),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(
-            height: 2,
-          ),
-          AutoSizeText(course.courseName!,
-              minFontSize: 12,
-              maxLines: 4,
-              overflow: TextOverflow.ellipsis,
-              style: textStyle?.copyWith(fontWeight: FontWeight.bold)),
-          const SizedBox(
-            height: 4,
-          ),
-          AutoSizeText(course.roomName ?? "",
-              minFontSize: 10, style: textStyle),
-        ],
+    final double alignmentX = (2 * lane) / (laneCount - 1) - 1;
+    return Align(
+      alignment: Alignment(alignmentX, 0),
+      child: FractionallySizedBox(
+        widthFactor: 1 / laneCount,
+        heightFactor: 1,
+        child: child,
       ),
     );
   }
