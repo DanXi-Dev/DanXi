@@ -73,4 +73,5 @@ flutter {
 
 dependencies {
     implementation 'com.google.android.material:material:1.14.0'
+    implementation 'com.google.crypto.tink:tink-android:1.16.0'
 }
