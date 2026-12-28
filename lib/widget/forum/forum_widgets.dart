@@ -977,6 +977,50 @@ class OTFloorWidgetBottomBarButton extends StatelessWidget {
   }
 }
 
+enum OTMessageCategory {
+  reply,
+  mention,
+  subscription,
+  system;
+
+  static OTMessageCategory? fromCode(String? code) => switch (code) {
+    'reply' => reply,
+    'mention' => mention,
+    'favorite' => subscription,
+    'modify' ||
+    'permission' ||
+    'report' ||
+    'report_dealt' ||
+    'sensitive' ||
+    'mail' => system,
+    _ => null,
+  };
+
+  IconData icon(BuildContext context) {
+    final material = PlatformX.isMaterial(context);
+    return switch (this) {
+      reply => material ? Icons.reply : CupertinoIcons.arrowshape_turn_up_left,
+      mention => material ? Icons.format_quote : CupertinoIcons.quote_bubble,
+      subscription => material ? Icons.visibility : CupertinoIcons.eye,
+      system => material ? Icons.notifications_none : CupertinoIcons.bell,
+    };
+  }
+
+  String label(S s) => switch (this) {
+    reply => s.notification_reply_s,
+    mention => s.notification_mention_s,
+    subscription => s.notification_subscription_s,
+    system => s.notification_system_s,
+  };
+
+  String emptyLabel(S s) => switch (this) {
+    reply => s.no_reply_messages,
+    mention => s.no_mention_messages,
+    subscription => s.no_subscription_messages,
+    system => s.no_system_messages,
+  };
+}
+
 class OTMessageItem extends StatefulWidget {
   final OTMessage message;
 
@@ -1047,6 +1091,15 @@ class OTMessageItemState extends State<OTMessageItem> {
     message = widget.message;
   }
 
+  IconData _messageIcon(BuildContext context) {
+    final material = PlatformX.isMaterial(context);
+    if (message.code == 'mail') {
+      return material ? Icons.mail_outline : CupertinoIcons.envelope;
+    }
+    return OTMessageCategory.fromCode(message.code)?.icon(context) ??
+        (material ? Icons.info_outline : CupertinoIcons.info_circle);
+  }
+
   @override
   void didUpdateWidget(OTMessageItem oldWidget) {
     message = widget.message;
@@ -1057,9 +1110,7 @@ class OTMessageItemState extends State<OTMessageItem> {
   Widget build(BuildContext context) {
     return Card(
       child: ListTile(
-          leading: PlatformX.isMaterial(context)
-              ? const Icon(Icons.developer_board)
-              : const Icon(CupertinoIcons.info_circle),
+          leading: Icon(_messageIcon(context)),
           title: Text(message.message ?? "null",
               style: (message.has_read == false)
                   ? TextStyle(color: Theme.of(context).colorScheme.primary)
