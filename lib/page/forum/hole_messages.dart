@@ -133,33 +133,22 @@ class _MessageCategoryBar extends HookWidget {
       () => [
         for (final item in categories)
           TextPainter.computeWidth(
-                text: TextSpan(text: item.label(s), style: style),
-                textDirection: direction,
-                textScaler: scaler,
-              ) +
-              _MessageCategoryButton.contentPadding.horizontal,
+            text: TextSpan(text: item.label(s), style: style),
+            textDirection: direction,
+            textScaler: scaler,
+          ),
       ],
       [s, style, scaler, direction],
     );
 
     Widget buildButtons(BuildContext context, BoxConstraints constraints) {
       final available = constraints.maxWidth - spacing * (categories.length - 1);
-      const iconSpace =
-          _MessageCategoryButton.iconSize + _MessageCategoryButton.gap;
-      final equalWidth = available / categories.length;
-      final useEqualWidths = labelWidths.max + iconSpace <= equalWidth;
-      final showIcons =
-          labelWidths.sum + iconSpace * categories.length <= available;
-
-      // Share spare space between labels before falling back to scrolling.
-      final minimums = [
-        for (final width in labelWidths)
-          math.max(
-            kMinInteractiveDimension,
-            width + (showIcons ? iconSpace : 0),
-          ),
-      ];
-      final extra = math.max(0.0, (available - minimums.sum) / categories.length);
+      final withIcons = _MessageCategoryButton.minimumWidths(labelWidths);
+      final showIcons = withIcons.sum <= available;
+      final widths = showIcons
+          ? withIcons
+          : _MessageCategoryButton.minimumWidths(labelWidths, icons: false);
+      final extra = math.max(0.0, available - widths.sum) / widths.length;
 
       return SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -169,7 +158,7 @@ class _MessageCategoryBar extends HookWidget {
           children: [
             for (final (i, item) in categories.indexed)
               SizedBox(
-                width: useEqualWidths ? equalWidth : minimums[i] + extra,
+                width: widths[i] + extra,
                 child: _MessageCategoryButton(
                   category: item,
                   showIcon: showIcons,
@@ -216,6 +205,14 @@ class _MessageCategoryButton extends StatelessWidget {
     required this.selected,
     required this.onPressed,
   });
+
+  static List<double> minimumWidths(List<double> labels, {bool icons = true}) {
+    final inset = contentPadding.horizontal + (icons ? iconSize + gap : 0);
+    return [
+      for (final width in labels)
+        math.max(kMinInteractiveDimension, width + inset),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
