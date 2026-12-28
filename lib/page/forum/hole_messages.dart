@@ -148,7 +148,7 @@ class _MessageCategoryBar extends HookWidget {
       final widths = showIcons
           ? withIcons
           : _MessageCategoryButton.minimumWidths(labelWidths, icons: false);
-      final extra = math.max(0.0, available - widths.sum) / widths.length;
+      final extra = ((available - widths.sum) / widths.length).clamp(0.0, 58.0);
 
       return SingleChildScrollView(
         scrollDirection: Axis.horizontal,
