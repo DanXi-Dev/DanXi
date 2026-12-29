@@ -36,7 +36,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:lazy_load_indexed_stack/lazy_load_indexed_stack.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'hole_messages.g.dart';
@@ -120,7 +119,7 @@ class _MessageCategoryBar extends HookWidget {
   Widget build(BuildContext context) {
     const categories = OTMessageCategory.values;
     const spacing = 8.0;
-    final s = S.of(context);
+    const maxExtraWidthPerButton = 58.0;
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
 
@@ -133,12 +132,12 @@ class _MessageCategoryBar extends HookWidget {
       () => [
         for (final item in categories)
           TextPainter.computeWidth(
-            text: TextSpan(text: item.label(s), style: style),
+            text: TextSpan(text: item.label(S.of(context)), style: style),
             textDirection: direction,
             textScaler: scaler,
           ),
       ],
-      [s, style, scaler, direction],
+      [S.of(context), style, scaler, direction],
     );
 
     Widget buildButtons(BuildContext context, BoxConstraints constraints) {
@@ -148,7 +147,8 @@ class _MessageCategoryBar extends HookWidget {
       final widths = showIcons
           ? withIcons
           : _MessageCategoryButton.minimumWidths(labelWidths, icons: false);
-      final extra = ((available - widths.sum) / widths.length).clamp(0.0, 58.0);
+      final extra = ((available - widths.sum) / widths.length)
+          .clamp(0.0, maxExtraWidthPerButton);
 
       return SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -282,78 +282,36 @@ class OTMessagesPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // A null category shows all messages, including unrecognized codes.
-    const tabs = <OTMessageCategory?>[null, ...OTMessageCategory.values];
-    final s = S.of(context);
     final category = useState<OTMessageCategory?>(null);
     final showUnreadOnly = useState<bool>(false);
     final provider = forumMessagesProvider(showUnreadOnly.value);
-    final messages = ref.watch(provider);
-    final controllers = {
-      for (final tab in tabs) tab: useScrollController(),
-    };
-
-    Widget buildList(OTMessageCategory? tab) {
-      final messagesAsync = messages.whenData((page) {
-        if (tab == null) return page;
-        // An empty category can still have matches on later pages.
-        return page.copyWith(
-          items: page.items
-              .where((message) => OTMessageCategory.fromCode(message.code) == tab)
-              .toList(),
-        );
-      });
-
-      return PagedListViewV2<OTMessage>(
-        asyncState: messagesAsync,
-        withScrollbar: true,
-        scrollController: controllers[tab],
-        onLoadMore: () async {
-          if (tab != category.value) return;
-          await ref.read(provider.notifier).loadMore();
-        },
-        onRetryInitial: () => ref.invalidate(provider),
-        onRefresh: () async {
-          HapticFeedback.mediumImpact();
-          try {
-            await ref.read(provider.notifier).refresh();
-          } catch (e, st) {
-            if (context.mounted) {
-              Noticing.showErrorDialog(context, e, trace: st);
-            }
-          }
-        },
-        itemBuilder: (_, _, message) => OTMessageItem(message: message),
-        endWidget: Center(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Text(S.of(context).end_reached),
-          ),
-        ),
-        emptyWidget: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              showUnreadOnly.value
-                  ? s.no_unread_messages
-                  : tab?.emptyLabel(s) ?? s.no_data,
-            ),
-          ),
-        ),
+    final messagesAsync = ref.watch(provider).whenData((page) {
+      if (category.value == null) return page;
+      // Keep pagination active even when the current page has no matches.
+      return page.copyWith(
+        items: page.items
+            .where((message) =>
+                OTMessageCategory.fromCode(message.code) == category.value)
+            .toList(),
       );
-    }
+    });
 
-    final scaffold = PlatformScaffold(
+    return PlatformScaffold(
       iosContentPadding: false,
       iosContentBottomPadding: false,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: PlatformAppBarX(
-        title: TopController(child: Text(s.messages)),
+        title: TopController(
+          controller: PrimaryScrollController.of(context),
+          child: Text(S.of(context).messages),
+        ),
         trailingActions: [
           PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: Text(
-              showUnreadOnly.value ? s.show_all : s.show_unread,
+              showUnreadOnly.value
+                  ? S.of(context).show_all
+                  : S.of(context).show_unread,
               softWrap: true,
               textScaler: MediaQuery.textScalerOf(context),
             ),
@@ -363,36 +321,61 @@ class OTMessagesPage extends HookConsumerWidget {
           ),
         ],
       ),
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            _MessageCategoryBar(
-              selected: category.value,
-              onChanged: (value) => category.value = value,
+      body: Builder(builder: (context) {
+        // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
+        final list = PagedListViewV2<OTMessage>(
+          asyncState: messagesAsync,
+          withScrollbar: true,
+          scrollController: PrimaryScrollController.of(context),
+          onLoadMore: () => ref.read(provider.notifier).loadMore(),
+          onRetryInitial: () => ref.invalidate(provider),
+          onRefresh: () async {
+            HapticFeedback.mediumImpact();
+            try {
+              await ref.read(provider.notifier).refresh();
+            } catch (e, st) {
+              if (context.mounted) {
+                Noticing.showErrorDialog(context, e, trace: st);
+              }
+            }
+          },
+          itemBuilder: (_, _, message) => OTMessageItem(message: message),
+          endWidget: Center(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Text(S.of(context).end_reached),
             ),
-            Expanded(
-              child: LazyLoadIndexedStack(
-                key: ValueKey(showUnreadOnly.value),
-                index: tabs.indexOf(category.value),
-                children: [
-                  for (final tab in tabs)
-                    Builder(
-                      builder: (context) => TickerMode(
-                        enabled: Visibility.of(context),
-                        child: buildList(tab),
-                      ),
-                    ),
-                ],
+          ),
+          emptyWidget: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                showUnreadOnly.value
+                    ? S.of(context).no_unread_messages
+                    : category.value?.emptyLabel(S.of(context)) ??
+                        S.of(context).no_data,
               ),
             ),
-          ],
-        ),
-      ),
-    );
-    return PrimaryScrollController(
-      controller: controllers[category.value]!,
-      child: scaffold,
+          ),
+        );
+
+        return SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _MessageCategoryBar(
+                selected: category.value,
+                onChanged: (value) {
+                  final controller = PrimaryScrollController.of(context);
+                  if (controller.hasClients) controller.jumpTo(0);
+                  category.value = value;
+                },
+              ),
+              Expanded(child: list),
+            ],
+          ),
+        );
+      }),
     ).withWatermarkRegion();
   }
 }

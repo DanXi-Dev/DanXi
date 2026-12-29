@@ -1091,15 +1091,6 @@ class OTMessageItemState extends State<OTMessageItem> {
     message = widget.message;
   }
 
-  IconData _messageIcon(BuildContext context) {
-    final material = PlatformX.isMaterial(context);
-    if (message.code == 'mail') {
-      return material ? Icons.mail_outline : CupertinoIcons.envelope;
-    }
-    return OTMessageCategory.fromCode(message.code)?.icon(context) ??
-        (material ? Icons.info_outline : CupertinoIcons.info_circle);
-  }
-
   @override
   void didUpdateWidget(OTMessageItem oldWidget) {
     message = widget.message;
@@ -1108,9 +1099,14 @@ class OTMessageItemState extends State<OTMessageItem> {
 
   @override
   Widget build(BuildContext context) {
+    final material = PlatformX.isMaterial(context);
+    final icon = message.code == 'mail'
+        ? (material ? Icons.mail_outline : CupertinoIcons.envelope)
+        : OTMessageCategory.fromCode(message.code)?.icon(context) ??
+            (material ? Icons.info_outline : CupertinoIcons.info_circle);
     return Card(
       child: ListTile(
-          leading: Icon(_messageIcon(context)),
+          leading: Icon(icon),
           title: Text(message.message ?? "null",
               style: (message.has_read == false)
                   ? TextStyle(color: Theme.of(context).colorScheme.primary)
