@@ -16,17 +16,21 @@
  */
 
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:collection/collection.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/forum/message.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/repository/forum/forum_repository.dart';
 import 'package:dan_xi/util/noticing.dart';
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/watermark.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
 import 'package:dan_xi/widget/libraries/paged_list_view_v2.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/libraries/top_controller.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -105,6 +109,171 @@ class ForumMessages extends _$ForumMessages {
   }
 }
 
+class _MessageCategoryBar extends HookWidget {
+  final OTMessageCategory? selected;
+  final ValueChanged<OTMessageCategory?> onChanged;
+
+  const _MessageCategoryBar({required this.selected, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    const categories = OTMessageCategory.values;
+    const spacing = 8.0;
+    const maxExtraWidthPerButton = 58.0;
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+
+    // Measure once per locale and text scale, independently of the selection.
+    final style = Theme.of(context).textTheme.labelLarge!.copyWith(
+      fontSize: _MessageCategoryButton.fontSize,
+      fontWeight: FontWeight.w600,
+    );
+    final labelWidths = useMemoized(
+      () => [
+        for (final item in categories)
+          TextPainter.computeWidth(
+            text: TextSpan(text: item.label(S.of(context)), style: style),
+            textDirection: direction,
+            textScaler: scaler,
+          ),
+      ],
+      [S.of(context), style, scaler, direction],
+    );
+
+    Widget buildButtons(BuildContext context, BoxConstraints constraints) {
+      final available = constraints.maxWidth - spacing * (categories.length - 1);
+      final withIcons = _MessageCategoryButton.minimumWidths(labelWidths);
+      final showIcons = withIcons.sum <= available;
+      final widths = showIcons
+          ? withIcons
+          : _MessageCategoryButton.minimumWidths(labelWidths, icons: false);
+      final extra = ((available - widths.sum) / widths.length)
+          .clamp(0.0, maxExtraWidthPerButton);
+
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        primary: false,
+        child: Row(
+          spacing: spacing,
+          children: [
+            for (final (i, item) in categories.indexed)
+              SizedBox(
+                width: widths[i] + extra,
+                child: _MessageCategoryButton(
+                  category: item,
+                  showIcon: showIcons,
+                  selected: selected == item,
+                  onPressed: () => onChanged(selected == item ? null : item),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        spacing: spacing,
+        children: [
+          Icon(
+            Icons.filter_alt_outlined,
+            size: 18,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          Expanded(child: LayoutBuilder(builder: buildButtons)),
+        ],
+      ),
+    );
+  }
+}
+
+class _MessageCategoryButton extends StatelessWidget {
+  static const fontSize = 14.0;
+  static const iconSize = 17.0;
+  static const gap = 4.0;
+  static const contentPadding = EdgeInsets.all(4);
+
+  final OTMessageCategory category;
+  final bool showIcon;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  const _MessageCategoryButton({
+    required this.category,
+    required this.showIcon,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  static List<double> minimumWidths(List<double> labels, {bool icons = true}) {
+    final inset = contentPadding.horizontal + (icons ? iconSize + gap : 0);
+    return [
+      for (final width in labels)
+        math.max(kMinInteractiveDimension, width + inset),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ChoiceChip(
+      selected: selected,
+      selectedColor: colors.primary,
+      showCheckmark: false,
+      labelPadding: EdgeInsets.zero,
+      padding: contentPadding,
+      label: Center(
+        heightFactor: 1,
+        child: _label(context, selected ? colors.onPrimary : colors.onSurface),
+      ),
+      onSelected: (_) => onPressed(),
+    );
+  }
+
+  Widget _label(BuildContext context, Color color) {
+    final label = category.label(S.of(context));
+    final style = TextStyle(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+    );
+
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: selected
+          ? Text.rich(
+              TextSpan(text: label, children: [_clearIcon(context, color)]),
+              style: style,
+              semanticsLabel: label,
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: gap,
+              children: [
+                if (showIcon)
+                  Icon(category.icon(context), size: iconSize, color: color),
+                Text(label, style: style),
+              ],
+            ),
+    );
+  }
+
+  WidgetSpan _clearIcon(BuildContext context, Color color) => WidgetSpan(
+    alignment: PlaceholderAlignment.middle,
+    child: Padding(
+      padding: const EdgeInsetsDirectional.only(start: gap),
+      child: Icon(
+        PlatformX.isMaterial(context)
+            ? Icons.cancel
+            : CupertinoIcons.xmark_circle_fill,
+        size: 16,
+        color: color,
+      ),
+    ),
+  );
+}
+
 /// A list page showing notifications.
 class OTMessagesPage extends HookConsumerWidget {
   final Map<String, dynamic>? arguments;
@@ -113,9 +282,19 @@ class OTMessagesPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final category = useState<OTMessageCategory?>(null);
     final showUnreadOnly = useState<bool>(false);
     final provider = forumMessagesProvider(showUnreadOnly.value);
-    final messagesAsync = ref.watch(provider);
+    final messagesAsync = ref.watch(provider).whenData((page) {
+      if (category.value == null) return page;
+      // Keep pagination active even when the current page has no matches.
+      return page.copyWith(
+        items: page.items
+            .where((message) =>
+                OTMessageCategory.fromCode(message.code) == category.value)
+            .toList(),
+      );
+    });
 
     return PlatformScaffold(
       iosContentPadding: false,
@@ -142,9 +321,9 @@ class OTMessagesPage extends HookConsumerWidget {
           ),
         ],
       ),
-      body: Builder(
+      body: Builder(builder: (context) {
         // The builder widget updates context so that MediaQuery below can use the correct context (that is, Scaffold considered)
-        builder: (context) => PagedListViewV2<OTMessage>(
+        final list = PagedListViewV2<OTMessage>(
           asyncState: messagesAsync,
           withScrollbar: true,
           scrollController: PrimaryScrollController.of(context),
@@ -170,11 +349,33 @@ class OTMessagesPage extends HookConsumerWidget {
           emptyWidget: Center(
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: Text(S.of(context).no_data),
+              child: Text(
+                showUnreadOnly.value
+                    ? S.of(context).no_unread_messages
+                    : category.value?.emptyLabel(S.of(context)) ??
+                        S.of(context).no_data,
+              ),
             ),
           ),
-        ),
-      ),
+        );
+
+        return SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _MessageCategoryBar(
+                selected: category.value,
+                onChanged: (value) {
+                  final controller = PrimaryScrollController.of(context);
+                  if (controller.hasClients) controller.jumpTo(0);
+                  category.value = value;
+                },
+              ),
+              Expanded(child: list),
+            ],
+          ),
+        );
+      }),
     ).withWatermarkRegion();
   }
 }
