@@ -306,6 +306,11 @@ class Constant {
             "assets/graphics/sseu-buhzzi.png",
             "https://github.com/sseu-buhzzi",
             ""),
+        Developer(
+            "Aster Sevastopolius",
+            "assets/graphics/xyyhhh.jpg",
+            "https://github.com/xyyhhh",
+            ""),
       ];
 
   /// Add a Chinese symbol(￥) at the end of [num].
