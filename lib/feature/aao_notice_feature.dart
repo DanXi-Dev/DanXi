@@ -23,8 +23,8 @@ import 'package:dan_xi/repository/fdu/aao_repository.dart';
 import 'package:dan_xi/util/master_detail_view.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/feature_item/feature_progress_indicator.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A feature that shows the latest notice on Fudan AAO.
 class FudanAAONoticesFeature extends Feature {

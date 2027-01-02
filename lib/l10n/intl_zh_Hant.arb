@@ -1,7 +1,8 @@
 {
-  "Dest1n1_description": "茶樓前端",
-  "Frankstein73_description": "旦撻開發者",
-  "KYLN24_description": "茶樓前端",
+  "@@locale": "zh_Hant",
+  "dest1n1_description": "茶樓前端",
+  "frankstein73_description": "旦撻開發者",
+  "kyln24_description": "茶樓前端",
   "about": "關于本應用程式",
   "about_to_delete_floor": "您即將刪除貼子 #{floor}",
   "about_to_delete_review": "您即將刪除貼子 #{review}",

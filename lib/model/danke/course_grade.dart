@@ -16,7 +16,7 @@
  */
 import 'dart:core';
 
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:json_annotation/json_annotation.dart';
 
 part 'course_grade.g.dart';

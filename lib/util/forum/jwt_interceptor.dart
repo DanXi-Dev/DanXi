@@ -25,7 +25,7 @@ import 'package:dan_xi/util/io/user_agent_interceptor.dart';
 import 'package:dan_xi/util/webvpn_proxy.dart';
 import 'package:dio/dio.dart';
 import 'package:dio5_log/dio_log.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 
 /// An interceptor that refresh the jwt token automatically.
 ///

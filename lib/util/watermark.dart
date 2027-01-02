@@ -18,7 +18,7 @@
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/forum/flutter_watermark_widget.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A reference-counted full-screen watermark that shows user ID overlay on the screen.
 class Watermark {

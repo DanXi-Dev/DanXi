@@ -1,7 +1,8 @@
 {
-  "Dest1n1_description": "フォーラムのフロントエンド開発者",
-  "Frankstein73_description": "旦タの開発者",
-  "KYLN24_description": "フォーラムのフロントエンド開発者",
+  "@@locale": "ja",
+  "dest1n1_description": "フォーラムのフロントエンド開発者",
+  "frankstein73_description": "旦タの開発者",
+  "kyln24_description": "フォーラムのフロントエンド開発者",
   "about": "このアプリについて",
   "about_to_delete_floor": "#{floor}を削除しようとしている",
   "about_to_delete_review": "#{review}を削除しようとしている",

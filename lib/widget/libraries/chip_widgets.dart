@@ -17,7 +17,7 @@
 
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 // A chip widget, usually used as a tag
 abstract class ChipWidget extends StatelessWidget {

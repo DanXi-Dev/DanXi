@@ -24,7 +24,7 @@ import 'package:dan_xi/widget/libraries/top_controller.dart';
 import 'package:dan_xi/widget/libraries/with_scrollbar.dart';
 import 'package:dan_xi/widget/forum/tag_selector/selector.dart';
 import 'package:dan_xi/widget/forum/tag_selector/tag.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -59,9 +59,9 @@ class CardDetailPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tags = [
-      Tag(S.current.last_7_days, Icons.timelapse),
-      Tag(S.current.last_15_days, Icons.timelapse),
-      Tag(S.current.last_30_days, Icons.timelapse),
+      Tag(S.of(context).last_7_days, Icons.timelapse),
+      Tag(S.of(context).last_15_days, Icons.timelapse),
+      Tag(S.of(context).last_30_days, Icons.timelapse),
     ];
     final dayId = useState<int>(-1);
     final currentCardRecordProvider = cardRecordProvider(_tagDays[dayId.value + 1],

@@ -1,7 +1,8 @@
 {
-  "Dest1n1_description": "Forum Frontend Developer",
-  "Frankstein73_description": "Danta Developer",
-  "KYLN24_description": "Forum Frontend Developer",
+  "@@locale": "en",
+  "dest1n1_description": "Forum Frontend Developer",
+  "frankstein73_description": "Danta Developer",
+  "kyln24_description": "Forum Frontend Developer",
   "about": "About This App",
   "about_to_delete_floor": "You are about to delete floor #{floor}",
   "about_to_delete_review": "You are about to delete review #{review}",

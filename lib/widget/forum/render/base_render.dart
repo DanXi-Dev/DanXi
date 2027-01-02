@@ -15,7 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 
 typedef LinkTapCallback = void Function(String? url);
 typedef ImageTapCallback = void Function(String? url, Object heroTag);

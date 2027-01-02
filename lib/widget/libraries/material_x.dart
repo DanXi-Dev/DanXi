@@ -15,7 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:dan_xi/util/haptic_feedback_util.dart';
 
 class ExpansionTileX extends StatefulWidget {

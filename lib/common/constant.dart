@@ -33,7 +33,7 @@ import 'package:dan_xi/util/flutter_app.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:event_bus/event_bus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
@@ -270,16 +270,16 @@ class Constant {
             "https://github.com/singularity-s0",
             S.of(context).singularity_s0_description),
         Developer("KYLN24", "assets/graphics/kyln24.jpeg",
-            "https://github.com/KYLN24", S.of(context).KYLN24_description),
+            "https://github.com/KYLN24", S.of(context).kyln24_description),
         Developer("hasbai", "assets/graphics/hasbai.jpeg",
             "https://github.com/hasbai", S.of(context).hasbai_description),
         Developer("Dest1n1", "assets/graphics/Dest1n1.jpg",
-            "https://github.com/dest1n1s", S.of(context).Dest1n1_description),
+            "https://github.com/dest1n1s", S.of(context).dest1n1_description),
         Developer(
             "Frankstein73",
             "assets/graphics/Frankstein73.jpg",
             "https://github.com/Frankstein73",
-            S.of(context).Frankstein73_description),
+            S.of(context).frankstein73_description),
         Developer("Ivan Fei", "assets/graphics/ivanfei.jpg",
             "https://github.com/ivanfei-1", S.of(context).ivanfei_description),
         Developer(

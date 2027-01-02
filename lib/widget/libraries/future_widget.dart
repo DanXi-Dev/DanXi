@@ -17,7 +17,7 @@
 
 import 'package:dan_xi/util/lazy_future.dart';
 import 'package:dan_xi/util/smart_widget.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// [FutureWidget] is a variation of [FutureBuilder],
 /// which will build different widgets depending on different states: See [ConnectionState.values].

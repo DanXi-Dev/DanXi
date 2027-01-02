@@ -20,8 +20,8 @@ import 'package:dan_xi/model/forum/tag.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/forum/ottag_selector.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 /// A list page allowing user to configure his/her blocking list of tags.
