@@ -426,12 +426,21 @@ class FudanAuthenticationAPIV2 {
       return await dio.getUri(targetUrl);
     } catch (_) {}
 
+    // Start the 2FA WebView from [serviceUrl] (for GET requests) so the
+    // browser initiates its own login redirect rather than reusing this Dio
+    // request's already-created `lck` URL.
+    final browserLoginUrl =
+        (serviceRequestMethod ?? "GET").toUpperCase() == "GET"
+            ? serviceUrl
+            : redirectedUrl;
+
     // If not authenticated, we need to login
-    final params = await _getAuthParams(dio, redirectedUrl, serviceUrl);
+    final params =
+        await _getAuthParams(dio, redirectedUrl, browserLoginUrl, serviceUrl);
     final publicKey = await _getPublicKey(dio);
     final loginToken = await _login(
         dio, params, publicKey, info.id!, info.password!,
-        redirectedUrl, serviceUrl.host);
+        browserLoginUrl, serviceUrl.host);
     final document = await _postToken(dio, loginToken);
     final targetUrl = _retrieveUrlWithTicket(document);
 
@@ -477,7 +486,7 @@ class FudanAuthenticationAPIV2 {
   }
 
   static Future<AuthenticationParameters> _getAuthParams(
-      Dio dio, Uri idUrl, Uri serviceUrl) async {
+      Dio dio, Uri idUrl, Uri browserLoginUrl, Uri serviceUrl) async {
     // 1. parse lck and entityId from the idUrl
     // concat fragment (#...) with a new URL to parse it as query parameters
     final Uri tmpUrlForParsing = Uri.parse("https://$idHost/${idUrl.fragment}");
@@ -497,7 +506,8 @@ class FudanAuthenticationAPIV2 {
     // Enhanced authentication (2FA) is required. The response structure
     // differs when second is true, so we must check before parsing methods.
     if (chainCodeResponse.data!["second"] == true) {
-      throw EnhancedAuthenticationRequiredException(idUrl, serviceUrl.host);
+      throw EnhancedAuthenticationRequiredException(
+          browserLoginUrl, serviceUrl.host);
     }
 
     final methods = chainCodeResponse.data!["data"] as List<dynamic>;
@@ -718,8 +728,8 @@ class CaptchaNeededException implements AuthenticationV1FailedException, Authent
 /// step manually in a WebView.
 class EnhancedAuthenticationRequiredException
     implements AuthenticationV2FailedException {
-  /// The id.fudan.edu.cn login page URL (with lck/entityId fragment) that
-  /// the browser should open so the user can complete 2FA.
+  /// The URL that the browser should open to start a fresh 2FA login flow
+  /// (typically the target service URL for GET requests).
   final Uri loginUrl;
 
   /// The host of the target service. After the user completes 2FA in the

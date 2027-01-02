@@ -146,7 +146,7 @@ class BrowserUtil {
   /// extracted and imported into [FudanSession], and the returned [Future]
   /// completes.
   static Future<void> openForAuthentication(
-      String url, String targetHost, BuildContext context) {
+      String url, String targetHost, BuildContext context) async {
     final completer = Completer<void>();
 
     final browser = AuthenticationInAppBrowser(
@@ -154,22 +154,33 @@ class BrowserUtil {
       completer: completer,
       webViewEnvironment: _webViewEnvironment,
     );
-    browser.openUrlRequest(
-      urlRequest: URLRequest(url: WebUri(url)),
-      settings: InAppBrowserClassSettings(
-        browserSettings: InAppBrowserSettings(
-          toolbarTopBackgroundColor: Theme.of(context).cardTheme.color,
-          hideTitleBar: true,
-          hideToolbarBottom: true,
+    try {
+      await browser.openUrlRequest(
+        urlRequest: URLRequest(url: WebUri(url)),
+        settings: InAppBrowserClassSettings(
+          browserSettings: InAppBrowserSettings(
+            toolbarTopBackgroundColor: Theme.of(context).cardTheme.color,
+            hideTitleBar: true,
+            hideToolbarBottom: true,
+          ),
+          webViewSettings: InAppWebViewSettings(
+            sharedCookiesEnabled: true,
+            javaScriptEnabled: true,
+            // Must NOT be incognito so that CookieManager can read cookies.
+            incognito: false,
+            // FIXME: Force desktop UA so id.fudan.edu.cn serves `/ac/` instead
+            // of mobile `/ac-h5/`, which has two upstream bugs:
+            // 1) "安全级别补充" (`supplement_type`) fails with "无可用认证方式";
+            // 2) slider CAPTCHA resets the puzzle piece to x=0 on every drag.
+            userAgent: Constant.DEFAULT_USER_AGENT_DESKTOP,
+            preferredContentMode: UserPreferredContentMode.DESKTOP,
+          ),
         ),
-        webViewSettings: InAppWebViewSettings(
-          sharedCookiesEnabled: true,
-          javaScriptEnabled: true,
-          // Must NOT be incognito so that CookieManager can read cookies.
-          incognito: false,
-        ),
-      ),
-    );
+      );
+    } catch (e, s) {
+      FudanSession.fail2FA(e, s);
+      rethrow;
+    }
 
     return completer.future;
   }
@@ -365,6 +376,15 @@ class AuthenticationInAppBrowser extends InAppBrowser {
           webViewController?.evaluateJavascript(
               source: BrowserUtil._buildUisLoginJavaScript(info)));
     } else if (urlStr.startsWith('https://id.fudan.edu.cn/')) {
+      if (PlatformX.isMobile &&
+          urlStr.startsWith('https://id.fudan.edu.cn/ac/')) {
+        // FIXME: Paired with the desktop-UA workaround above. Desktop `/ac/`
+        // uses `min-width: 900px` with `user-scalable=no`; override viewport so
+        // the page fits and remains zoomable on phone screens.
+        webViewController?.evaluateJavascript(
+            source:
+                "document.querySelector('meta[name=\"viewport\"]')?.setAttribute('content', 'width=960,user-scalable=yes');");
+      }
       webViewController?.evaluateJavascript(
           source: BrowserUtil._buildIdLoginJavaScript(info));
     } else if (url?.host == targetHost) {
@@ -425,15 +445,21 @@ class AuthenticationInAppBrowser extends InAppBrowser {
     await FudanSession.importCookies(
         targetCookies.map(webViewCookieToIoCookie).toList(), targetUri);
 
-    // Also import cookies from id.fudan.edu.cn to maintain the session.
-    final idUrl = WebUri('https://${FudanAuthenticationAPIV2.idHost}/');
-    final idCookies = await cookieManager.getCookies(
-      url: idUrl,
-      webViewController: controller,
-    );
-    final idUri = Uri.parse(idUrl.toString());
-    await FudanSession.importCookies(
-        idCookies.map(webViewCookieToIoCookie).toList(), idUri);
+    // Also import cookies from id.fudan.edu.cn (including /idp/ scoped
+    // cookies such as REQID/SSO session cookies) to maintain the session.
+    for (final rawIdUrl in [
+      'https://${FudanAuthenticationAPIV2.idHost}/',
+      'https://${FudanAuthenticationAPIV2.idHost}/idp/',
+    ]) {
+      final idUrl = WebUri(rawIdUrl);
+      final idCookies = await cookieManager.getCookies(
+        url: idUrl,
+        webViewController: controller,
+      );
+      final idUri = Uri.parse(rawIdUrl);
+      await FudanSession.importCookies(
+          idCookies.map(webViewCookieToIoCookie).toList(), idUri);
+    }
   }
 
   @override
