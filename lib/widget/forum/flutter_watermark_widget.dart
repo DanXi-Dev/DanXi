@@ -18,7 +18,7 @@
 import 'dart:math';
 
 import 'package:dan_xi/provider/forum_provider.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 class FullScreenWatermark extends StatelessWidget {

@@ -18,7 +18,7 @@
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/repository/danke/curriculum_board_repository.dart';
 import 'package:dan_xi/util/noticing.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 // widget for voting on a review
 

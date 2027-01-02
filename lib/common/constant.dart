@@ -33,7 +33,7 @@ import 'package:dan_xi/util/flutter_app.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:event_bus/event_bus.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
@@ -46,16 +46,6 @@ class Constant {
   static const SEARCH_COUNT_PER_PAGE = 10;
 
   static const SUPPORT_QQ_GROUP = "941342818";
-
-  /// The division name of the curriculum page. We use this to determine whether
-  /// we should show the curriculum page (instead of a normal forum division).
-  ///
-  /// See also:
-  ///
-  /// * [ListDelegate], which determines the page content per division.
-  /// * [PostsType], which can represent a special division.
-  /// * [OTDivision], whose name is what we compare with.
-  static const SPECIAL_DIVISION_FOR_CURRICULUM = "评教";
 
   /// The default user agent used by the app.
   ///
@@ -263,7 +253,6 @@ class Constant {
     DashboardCard("empty_classroom_feature", null, null, true),
     DashboardCard("dorm_electricity_feature", null, null, true),
     DashboardCard("bus_feature", null, null, true),
-    DashboardCard("pe_feature", null, null, true),
     DashboardCard(FEATURE_NEW_CARD, null, null, true),
     DashboardCard("qr_feature", null, null, true),
   ]);
@@ -280,16 +269,16 @@ class Constant {
             "https://github.com/singularity-s0",
             S.of(context).singularity_s0_description),
         Developer("KYLN24", "assets/graphics/kyln24.jpeg",
-            "https://github.com/KYLN24", S.of(context).KYLN24_description),
+            "https://github.com/KYLN24", S.of(context).kyln24_description),
         Developer("hasbai", "assets/graphics/hasbai.jpeg",
             "https://github.com/hasbai", S.of(context).hasbai_description),
         Developer("Dest1n1", "assets/graphics/Dest1n1.jpg",
-            "https://github.com/dest1n1s", S.of(context).Dest1n1_description),
+            "https://github.com/dest1n1s", S.of(context).dest1n1_description),
         Developer(
             "Frankstein73",
             "assets/graphics/Frankstein73.jpg",
             "https://github.com/Frankstein73",
-            S.of(context).Frankstein73_description),
+            S.of(context).frankstein73_description),
         Developer("Ivan Fei", "assets/graphics/ivanfei.jpg",
             "https://github.com/ivanfei-1", S.of(context).ivanfei_description),
         Developer(
@@ -315,6 +304,11 @@ class Constant {
             "sseu-buhzzi",
             "assets/graphics/sseu-buhzzi.png",
             "https://github.com/sseu-buhzzi",
+            ""),
+        Developer(
+            "Aster Sevastopolius",
+            "assets/graphics/xyyhhh.jpg",
+            "https://github.com/xyyhhh",
             ""),
       ];
 

@@ -24,8 +24,8 @@ import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/libraries/with_scrollbar.dart';
 import 'package:dan_xi/widget/forum/bbs_tags_container.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
@@ -67,11 +67,14 @@ class BBSTagsPageState extends State<BBSTagsPage> {
               future: _content,
               successBuilder: (context, snapshot) => BBSTagsContainer(
                 tags: snapshot.data,
-                onTap: (e) => smartNavigatorPush(context, '/bbs/discussions',
-                    arguments: {
-                      "tagFilter": e.name,
-                    },
-                    forcePushOnMainNavigator: true),
+                onTap: (e) {
+                  if (e.name == null) return;
+                  smartNavigatorPush(context, '/bbs/discussions',
+                      arguments: {
+                        "tagFilters": [e.name!],
+                      },
+                      forcePushOnMainNavigator: true);
+                },
               ),
               errorBuilder: (BuildContext context,
                       AsyncSnapshot<List<OTTag>?> snapShot) =>

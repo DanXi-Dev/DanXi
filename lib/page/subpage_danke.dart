@@ -18,7 +18,6 @@
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/model/danke/course_review.dart';
 import 'package:dan_xi/page/platform_subpage.dart';
-import 'package:dan_xi/page/subpage_forum.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
@@ -31,7 +30,7 @@ import 'package:dan_xi/widget/danke/course_search_bar.dart';
 import 'package:dan_xi/widget/danke/random_review_widgets.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:provider/provider.dart';
@@ -82,6 +81,11 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
 
   @override
   Widget buildPage(BuildContext context) {
+    final hasForumToken =
+        context.select<SettingsProvider, bool>((s) => s.forumToken != null);
+    if (!hasForumToken) {
+      _randomReview = null;
+    }
     _backgroundImage = SettingsProvider.getInstance().backgroundImage;
     return Container(
       // padding top
@@ -164,7 +168,6 @@ class DankeSubPageState extends PlatformSubpageState<DankeSubPage> {
                                 arguments: {
                                   "info": StateProvider.personInfo.value!
                                 });
-                            onLogin();
                           },
                           child: Text(S.of(context).login),
                         ),

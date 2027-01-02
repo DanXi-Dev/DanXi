@@ -32,9 +32,10 @@ import 'package:dan_xi/widget/dialogs/care_dialog.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
+import 'package:dan_xi/widget/forum/ottag_selector.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
 import 'package:intl/intl.dart';
@@ -65,9 +66,34 @@ class _OTSearchPageState extends State<OTSearchPage> {
   DateTime? startDate, endDate;
   bool enableDateRange = false;
 
+  Future<void> _openTagFilterDialog(BuildContext context) async {
+    HapticFeedbackUtil.light();
+    final List<String>? selectedTags = await showOTTagSelectionDialog(context);
+    if (!context.mounted || selectedTags == null || selectedTags.isEmpty) {
+      return;
+    }
+    smartNavigatorPush(context, '/bbs/discussions',
+        arguments: {
+          "tagFilters": selectedTags,
+          "searchDateRange":
+              enableDateRange ? (startDate, endDate) : (null, null),
+        },
+        forcePushOnMainNavigator: true);
+  }
+
   Widget _buildSearchHistory(BuildContext context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          ListTile(
+            leading: Icon(
+                PlatformX.isMaterial(context) ? Icons.tag : CupertinoIcons.tag),
+            title: Text(S.of(context).filter_by_tags),
+            trailing: Icon(PlatformX.isMaterial(context)
+                ? Icons.chevron_right
+                : CupertinoIcons.chevron_right),
+            onTap: () => _openTagFilterDialog(context),
+          ),
+          const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
             child: Row(
@@ -119,8 +145,10 @@ class _OTSearchPageState extends State<OTSearchPage> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 children: suggestionProviders
-                    .map((e) =>
-                        e.call(context, value.text, (startDate, endDate)))
+                    .map((e) => e.call(
+                        context,
+                        value.text,
+                        enableDateRange ? (startDate, endDate) : (null, null)))
                     .toList(),
               ),
       );
@@ -153,6 +181,14 @@ class _OTSearchPageState extends State<OTSearchPage> {
       appBar: PlatformAppBarX(
         title: Text(S.of(context).search),
         trailingActions: [
+          PlatformIconButton(
+            padding: EdgeInsets.zero,
+            material: (_, _) => MaterialIconButtonData(
+                tooltip: S.of(context).filter_by_tags),
+            icon: Icon(
+                PlatformX.isMaterial(context) ? Icons.tag : CupertinoIcons.tag),
+            onPressed: () => _openTagFilterDialog(context),
+          ),
           PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: Icon(
@@ -364,7 +400,10 @@ Widget searchByTag(BuildContext context, String searchKeyword,
                       HapticFeedbackUtil.light();
                       submit(context, searchKeyword);
                       smartNavigatorPush(context, '/bbs/discussions',
-                          arguments: {"tagFilter": e.name},
+                          arguments: {
+                            "tagFilters": [e.name!],
+                            "searchDateRange": dateRange,
+                          },
                           forcePushOnMainNavigator: true);
                     },
                   ))

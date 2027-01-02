@@ -20,7 +20,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:dan_xi/util/platform_universal.dart';
 import 'package:encrypt_shared_preferences/provider.dart';
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -33,16 +37,31 @@ class XSharedPreferences {
   static const String KEY_MIGRATED = "XSharedPreferences_migrated";
   static const String PASSWORD_CANDIDATE =
       "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  static const MethodChannel _legacyRecoveryChannel =
+      MethodChannel('io.github.danxi_dev.dan_xi/legacy_secure_storage');
 
   final FlutterSecureStorage _keyStore;
   late final EncryptedSharedPreferences _preferences;
 
   XSharedPreferences._()
       : _keyStore = const FlutterSecureStorage(
+          // Disable `resetOnError` so unreadable keys surface as exceptions
+          // instead of silently wiping the key while leaving ciphertext behind;
+          // disable `migrateWithBackup` because flutter_secure_storage 11.x skips
+          // writing algorithm markers on fresh installs when it is enabled.
+          // TL;DR: flutter_secure_storage's recovery mechanism is shitty. Disable them all.
+          aOptions: AndroidOptions(
+            resetOnError: false,
+            migrateWithBackup: false,
+          ),
           wOptions: WindowsOptions(useBackwardCompatibility: true),
         );
 
   static XSharedPreferences? _instance;
+  static Future<XSharedPreferences>? _initialization;
+  static bool? _isAndroidForTesting;
+
+  static bool get _isAndroid => _isAndroidForTesting ?? PlatformX.isAndroid;
 
   static String _generateKey() {
     Random random;
@@ -61,44 +80,209 @@ class XSharedPreferences {
   }
 
   /// Returns the instance of [XSharedPreferences].
-  static Future<XSharedPreferences> getInstance() async {
-    if (_instance == null) {
-      _instance = XSharedPreferences._();
-      // initialize the key store if the key does not exist.
-      bool hasKey = await _instance!._keyStore.containsKey(key: KEY_CIPHER);
-      if (!hasKey) {
-        await _instance!._keyStore
-            .write(key: KEY_CIPHER, value: _generateKey());
+  static Future<XSharedPreferences> getInstance() {
+    final instance = _instance;
+    if (instance != null) return Future.value(instance);
+
+    return _initialization ??= _initialize();
+  }
+
+  static Future<XSharedPreferences> _initialize() async {
+    try {
+      final instance = XSharedPreferences._();
+      final sharedPreferences = await SharedPreferences.getInstance();
+
+      // 1. Read the master cipher key.
+      String? key;
+      var keyStoreBroken = false;
+      try {
+        key = await instance._keyStore.read(key: KEY_CIPHER);
+      } catch (error) {
+        // We can only handle Android-related breaks.
+        // Non-Android read errors are usually transient (e.g. locked Linux
+        // keyring or locked iOS keychain); rethrow instead of wiping data.
+        if (!_isAndroid) rethrow;
+        keyStoreBroken = true;
+        debugPrint('Failed to read Android secure storage key: $error');
       }
-      String key = (await _instance!._keyStore.read(key: KEY_CIPHER))!;
-      // initialize the encrypted preferences.
+
+      // 2. If the key is missing or unreadable, try read-only recovery of
+      //    legacy Android formats (v8/v9 RSA+CBC, v10-beta.4 Tink) before
+      //    falling back to generating a new key.
+      if (key == null) {
+        // We only try recovering the master key if there IS any data.
+        final recovered = _isAndroid && sharedPreferences.getKeys().isNotEmpty
+            ? await _tryRecoverLegacyKey(sharedPreferences)
+            : null;
+
+        if (recovered != null) {
+          // Case 1: We successfully recover the old key.
+          key = recovered;
+          try {
+            await instance._keyStore.write(key: KEY_CIPHER, value: key);
+          } catch (_) {
+            // If initialize() itself failed on broken key material, reset
+            // the keystore with `resetOnError: true` (triggers
+            // deleteAllDataAndKeys()) and retry writing the recovered key.
+            await instance._keyStore.deleteAll(
+              aOptions: const AndroidOptions(
+                resetOnError: true,
+                migrateOnAlgorithmChange: false,
+                migrateWithBackup: false,
+              ),
+            );
+            await instance._keyStore.write(key: KEY_CIPHER, value: key);
+          }
+        } else {
+          // Case 2: Nope, we failed (or it's a fresh install so no data).
+          
+          // We have to clear all data...
+          if (keyStoreBroken) {
+            if (!await sharedPreferences.clear()) {
+              throw StateError(
+                "Failed to clear unreadable SharedPreferences data.",
+              );
+            }
+            // set `resetOnError: true` so flutter_secure_storage runs
+            // deleteAllDataAndKeys() when initialize() itself fails on broken
+            // key material.
+            await instance._keyStore.deleteAll(
+              aOptions: const AndroidOptions(
+                resetOnError: true,
+                migrateOnAlgorithmChange: false,
+                migrateWithBackup: false,
+              ),
+            );
+          }
+          // ...and generate the key.
+          key = _generateKey();
+          await instance._keyStore.write(key: KEY_CIPHER, value: key);
+        }
+      }
+
+      // 3. Initialize encrypted preferences and ensure store consistency.
       await EncryptedSharedPreferences.initialize(key,
           encryptor: LegacyAESEncryptor());
-      _instance!._preferences = EncryptedSharedPreferences.getInstance();
-      // migrate the data from [SharedPreferences] to [EncryptedSharedPreferences]
-      // if the data has not been flagged as migrated.
-      if (_instance!.getBool(KEY_MIGRATED) != true) {
-        SharedPreferences sharedPreferences =
-            await SharedPreferences.getInstance();
-        for (String oldKey in sharedPreferences.getKeys()) {
-          dynamic value = sharedPreferences.get(oldKey);
-          if (value is String) {
-            await _instance!.setString(oldKey, value);
-          } else if (value is int) {
-            await _instance!.setInt(oldKey, value);
-          } else if (value is double) {
-            await _instance!.setDouble(oldKey, value);
-          } else if (value is bool) {
-            await _instance!.setBool(oldKey, value);
-          } else if (value is List<String>) {
-            await _instance!.setStringList(oldKey, value);
+      instance._preferences = EncryptedSharedPreferences.getInstance();
+
+      if (sharedPreferences.getKeys().isEmpty) {
+        // Case 1: no data. Set the KEY_MIGRATED flag and we're done.
+        await instance.setBool(KEY_MIGRATED, true);
+      } else if (!_canDecryptMigratedFlag(sharedPreferences, key)) {
+        // Case 2: there's data but no valid KEY_MIGRATED flag.
+        final keys = sharedPreferences.getKeys().toList();
+        if (keys.every(
+          (k) => _isLegacyEncryptedEntry(k, sharedPreferences.get(k)),
+        )) {
+          // Case 2a: Existing ciphertext but they are all undecryptable.
+          // It means we have lost the key, so clear them all.
+          debugPrint(
+            "Discarding encrypted preferences that do not match the cipher key.",
+          );
+          if (!await sharedPreferences.clear()) {
+            throw StateError(
+              "Failed to clear unreadable SharedPreferences data.",
+            );
           }
-          await sharedPreferences.remove(oldKey);
+        } else {
+          // Case 2b: Some of items seem NOT encrypted.
+          // Migrate legacy plaintext preferences (DanXi <= v1.3.13), and drop
+          // any undecryptable ciphertext entries instead of re-encrypting them.
+          for (String oldKey in keys) {
+            dynamic value = sharedPreferences.get(oldKey);
+            if (!_isLegacyEncryptedEntry(oldKey, value)) {
+              if (value is String) {
+                await instance.setString(oldKey, value);
+              } else if (value is int) {
+                await instance.setInt(oldKey, value);
+              } else if (value is double) {
+                await instance.setDouble(oldKey, value);
+              } else if (value is bool) {
+                await instance.setBool(oldKey, value);
+              } else if (value is List<String>) {
+                await instance.setStringList(oldKey, value);
+              }
+            }
+            await sharedPreferences.remove(oldKey);
+          }
         }
-        await _instance!.setBool(KEY_MIGRATED, true);
+        await instance.setBool(KEY_MIGRATED, true);
+      }
+
+      _instance = instance;
+      return instance;
+    } catch (_) {
+      // Allow a later call to retry after a transient initialization failure.
+      _initialization = null;
+      rethrow;
+    }
+  }
+
+  static Future<String?> _tryRecoverLegacyKey(
+    SharedPreferences sharedPreferences,
+  ) async {
+    if (!_isAndroid) return null;
+    try {
+      final recovered = await _legacyRecoveryChannel.invokeMethod<String>(
+        'recoverLegacyKey',
+        {'key': KEY_CIPHER},
+      );
+      if (recovered == null || !_canDecryptMigratedFlag(sharedPreferences, recovered)) {
+        return null;
+      }
+      debugPrint('Recovered legacy Android secure storage key.');
+      return recovered;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (error) {
+      debugPrint('Legacy Android key recovery failed: $error');
+      return null;
+    }
+  }
+
+  static bool _canDecryptMigratedFlag(
+    SharedPreferences sharedPreferences,
+    String key,
+  ) {
+    if (key.length != 16) return false;
+    try {
+      final encryptor = LegacyAESEncryptor();
+      final encryptedKey = encryptor.encrypt(key, KEY_MIGRATED);
+      final encryptedValue = sharedPreferences.getString(encryptedKey);
+      if (encryptedValue == null) return false;
+      return encryptor.decrypt(key, encryptedValue) == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _isLegacyEncryptedEntry(String key, Object? value) {
+    bool looksLikeLegacyCiphertext(String text) {
+      try {
+        final decoded = base64Decode(text);
+        return decoded.isNotEmpty && decoded.length % 16 == 0;
+      } on FormatException {
+        return false;
       }
     }
-    return _instance!;
+
+    if (!looksLikeLegacyCiphertext(key)) return false;
+    if (value is String) {
+      return value.isEmpty || looksLikeLegacyCiphertext(value);
+    }
+    if (value is List<String>) {
+      return value.every(
+        (item) => item.isEmpty || looksLikeLegacyCiphertext(item),
+      );
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  static void resetForTesting({bool? isAndroid}) {
+    _instance = null;
+    _initialization = null;
+    _isAndroidForTesting = isAndroid;
   }
 
   // Proxy methods for [EncryptedSharedPreferences]

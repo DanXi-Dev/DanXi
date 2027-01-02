@@ -30,6 +30,7 @@ import 'package:dan_xi/page/subpage_dashboard.dart';
 import 'package:dan_xi/page/subpage_forum.dart';
 import 'package:dan_xi/page/subpage_timetable.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
+import 'package:dan_xi/provider/language_manager.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
 import 'package:dan_xi/repository/app/announcement_repository.dart';
@@ -53,8 +54,8 @@ import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dan_xi/widget/libraries/linkify_x.dart';
 import 'package:dan_xi/widget/libraries/platform_nav_bar_m3.dart';
 import 'package:dio5_log/overlay_draggable_button.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:lazy_load_indexed_stack/lazy_load_indexed_stack.dart';
@@ -71,8 +72,6 @@ void sendFduholeTokenToWatch(String? token) {
 }
 
 GlobalKey<NavigatorState> detailNavigatorKey = GlobalKey();
-GlobalKey<ForumSubpageState> forumPageKey = GlobalKey();
-GlobalKey<DankeSubPageState> dankePageKey = GlobalKey();
 GlobalKey<HomeSubpageState> dashboardPageKey = GlobalKey();
 GlobalKey<TimetableSubPageState> timetablePageKey = GlobalKey();
 const QuickActions quickActions = QuickActions();
@@ -136,8 +135,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (info != null)
         HomeSubpage(key: dashboardPageKey),
       if (!SettingsProvider.getInstance().hideHole)
-        ForumSubpage(key: forumPageKey),
-      DankeSubPage(key: dankePageKey),
+        const ForumSubpage(),
+      const DankeSubPage(),
       // Don't show Timetable in visitor mode
       if (info != null)
         TimetableSubPage(key: timetablePageKey),
@@ -599,7 +598,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       quickActions.setShortcutItems(<ShortcutItem>[
         ShortcutItem(
             type: 'action_qr_code',
-            localizedTitle: S.current.fudan_qr_code,
+            localizedTitle: LanguageManager.currentL10n().fudan_qr_code,
             icon: 'ic_launcher'),
       ]);
     }
@@ -798,7 +797,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       .onViewStateChanged(context, SubpageViewState.VISIBLE);
                   _pageIndex.value = index;
                 } else {
-                  _subpage[index].onDoubleTapOnTab();
+                  _subpage[index].onDoubleTapOnTab(context);
                 }
               },
             ),

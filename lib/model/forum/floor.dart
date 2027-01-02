@@ -90,6 +90,7 @@ class OTFloor {
     String? anonyname,
     String? time_updated,
     String? time_created,
+    String? special_tag,
     bool? deleted,
     bool? is_me,
     bool? liked,
@@ -105,8 +106,8 @@ class OTFloor {
       hole_id ?? this.hole_id,
       content ?? this.content,
       anonyname ?? this.anonyname,
-      time_updated ?? this.time_updated,
       time_created ?? this.time_created,
+      time_updated ?? this.time_updated,
       deleted ?? this.deleted,
       fold ?? this.fold,
       modified ?? this.modified,
@@ -116,7 +117,7 @@ class OTFloor {
       mention ?? this.mention,
       dislike ?? this.dislike,
       disliked ?? this.disliked,
-    );
+    )..special_tag = special_tag ?? this.special_tag;
   }
 
   String? get filteredContent => SettingsProvider.getInstance().cleanMode

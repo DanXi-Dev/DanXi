@@ -104,6 +104,7 @@ class ForumRepository extends BaseRepositoryWithDio {
     provider.token = null;
     provider.userInfo = null;
     provider.divisionCache = [];
+    provider.currentDivisionId = const Homepage();
     _pushNotificationRegData = null;
     _floorCache.clear();
     _tagCache.clear();
@@ -339,7 +340,7 @@ class ForumRepository extends BaseRepositoryWithDio {
 
   Future<List<OTHole>?> loadHoles(DateTime startTime, DivisionIdentifier? division,
       {int length = Constant.POST_COUNT_PER_PAGE,
-      String? tag,
+      List<String> tags = const [],
       SortOrder? sortOrder}) async {
     sortOrder ??= SortOrder.LAST_REPLIED;
 
@@ -351,6 +352,7 @@ class ForumRepository extends BaseRepositoryWithDio {
           queryParameters: {
             "offset": startTime.toUtc().toIso8601String(),
             "size": length,
+            if (tags.isNotEmpty) "tags": tags,
             "order": sortOrder.getInternalString()
           },
           headers: _tokenHeader);
@@ -362,7 +364,7 @@ class ForumRepository extends BaseRepositoryWithDio {
             "start_time": startTime.toUtc().toIso8601String(),
             if (division is DivisionId) "division_id": division.id,
             "length": length,
-            "tag": tag,
+            if (tags.isNotEmpty) "tags": tags,
             "order": sortOrder.getInternalString()
           },
           headers: _tokenHeader);
@@ -440,6 +442,10 @@ class ForumRepository extends BaseRepositoryWithDio {
   }
 
   Future<List<OTFloor>?> loadFloors(OTHole post,
+          {int offset = 0, int size = Constant.POST_COUNT_PER_PAGE}) =>
+      loadFloorsByHoleId(post.hole_id!, offset: offset, size: size);
+
+  Future<List<OTFloor>?> loadFloorsByHoleId(int holeId,
       {int offset = 0, int size = Constant.POST_COUNT_PER_PAGE}) async {
     final loadsAllFloors = offset == 0 && size == 0;
     final RequestOptions options;
@@ -450,12 +456,12 @@ class ForumRepository extends BaseRepositoryWithDio {
           queryParameters: {
             "start_floor": offset,
             "length": size,
-            "hole_id": post.hole_id
+            "hole_id": holeId
           },
           headers: _tokenHeader);
     } else {
       options = RequestOptions(
-          path: "$_BASE_URL/holes/${post.hole_id}/floors",
+          path: "$_BASE_URL/holes/$holeId/floors",
           method: "GET",
           queryParameters: {"offset": offset, "size": size},
           headers: _tokenHeader);
@@ -729,8 +735,8 @@ class ForumRepository extends BaseRepositoryWithDio {
     return provider.userInfo?.is_admin ?? false;
   }
 
-  Future<List<int>?> getFavoriteHoleId() async {
-    if (provider.userInfo?.favorites != null) {
+  Future<List<int>?> getFavoriteHoleId({bool forceUpdate = false}) async {
+    if (!forceUpdate && provider.userInfo?.favorites != null) {
       return provider.userInfo?.favorites;
     }
     final options = RequestOptions(
@@ -749,8 +755,8 @@ class ForumRepository extends BaseRepositoryWithDio {
     return results;
   }
 
-  Future<List<int>?> getSubscribedHoleId() async {
-    if (provider.userInfo?.subscriptions != null) {
+  Future<List<int>?> getSubscribedHoleId({bool forceUpdate = false}) async {
+    if (!forceUpdate && provider.userInfo?.subscriptions != null) {
       return provider.userInfo?.subscriptions;
     }
     final options = RequestOptions(

@@ -41,9 +41,8 @@ import 'package:dan_xi/widget/libraries/chip_widgets.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/linkify_x.dart';
 import 'package:dan_xi/widget/libraries/material_x.dart';
-import 'package:dan_xi/widget/libraries/paged_listview.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_linkify/flutter_linkify.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
@@ -72,13 +71,13 @@ void launchUrlWithNotice(BuildContext context, LinkableElement link) async {
 
 /// Turn tags into Widgets
 Widget generateTagWidgets(BuildContext context, OTHole? e,
-    void Function(String?) onTap, bool useAccessibilityColoring) {
+    void Function(String) onTap, bool useAccessibilityColoring) {
   if (e == null || e.tags == null) return const SizedBox.shrink();
   List<Widget> tags = [];
   for (var element in e.tags!) {
-    if (element.name == KEY_NO_TAG) continue;
+    if (element.name == null || element.name == KEY_NO_TAG) continue;
     tags.add(RectangularChip(
-      onTap: () => onTap(element.name),
+      onTap: () => onTap(element.name!),
       label: Constant.withZwb(element.name),
       color: useAccessibilityColoring
           ? Theme.of(context).textTheme.bodyLarge!.color
@@ -203,15 +202,14 @@ class OTHoleWidget extends StatelessWidget {
                           Expanded(
                             flex: postElement.tags?.length.clamp(1, 4) ?? 1,
                             child: generateTagWidgets(context, postElement,
-                                (String? tagName) {
+                                (String tagName) {
                                   smartNavigatorPush(context,
                                       '/bbs/discussions',
-                                      arguments: {"tagFilter": tagName},
+                                      arguments: {"tagFilters": [tagName]},
                                       forcePushOnMainNavigator: true);
                                 },
-                                context
-                                    .read<SettingsProvider>()
-                                    .useAccessibilityColoring)),
+                                context.select<SettingsProvider, bool>(
+                                    (s) => s.useAccessibilityColoring))),
                           Expanded(
                             flex: chips.length.clamp(1, 4),
                             child: Wrap(
@@ -357,6 +355,7 @@ class OTFloorWidget extends StatelessWidget {
   final void Function()? onLongPress;
   final ImageTapCallback? onTapImage;
   final String? searchKeyWord;
+  final void Function(OTFloor updated)? onFloorUpdated;
 
   const OTFloorWidget({
     super.key,
@@ -373,6 +372,7 @@ class OTFloorWidget extends StatelessWidget {
     required this.hasBackgroundImage,
     this.onTapImage,
     this.searchKeyWord,
+    this.onFloorUpdated,
   }) : showBottomBar = showBottomBar ?? showToolBars;
 
   @override
@@ -474,7 +474,11 @@ class OTFloorWidget extends StatelessWidget {
                   ),
                   if (showToolBars && !floor.deleted!)
                     OTFloorToolBar(
-                        floor: floor, index: index, onClickMore: onLongPress)
+                      floor: floor,
+                      index: index,
+                      onClickMore: onLongPress,
+                      onFloorUpdated: onFloorUpdated,
+                    )
                 ],
               ),
             ),
@@ -547,11 +551,13 @@ class OTFloorWidget extends StatelessWidget {
               // Since [Card] has a margin on top of 8 units,
               // Remove padding on buttom, in order to keep the tags appear vertically aligned to the center
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-              child: generateTagWidgets(context, parentHole, (String? tagName) {
+              child: generateTagWidgets(context, parentHole, (String tagName) {
                 smartNavigatorPush(context, '/bbs/discussions',
-                    arguments: {"tagFilter": tagName},
+                    arguments: {"tagFilters": [tagName]},
                     forcePushOnMainNavigator: true);
-              }, SettingsProvider.getInstance().useAccessibilityColoring)),
+              },
+                  context.select<SettingsProvider, bool>(
+                      (s) => s.useAccessibilityColoring))),
           card,
         ],
       );
@@ -650,11 +656,6 @@ class OTFloorMentionWidget extends StatelessWidget {
   static Future<bool?> showFloorDetail(BuildContext context, OTFloor floor,
       [String? extraTips]) {
     final scope = FloorHighlightScope.of(context);
-    final pagedListViewController = context
-        .findAncestorWidgetOfExactType<PagedListView<OTFloor>>()
-        ?.pagedController;
-    final inThatFloorPage = pagedListViewController != null &&
-        pagedListViewController.indexOf(floor) != -1;
 
     return showPlatformModalSheet<bool?>(
         context: context,
@@ -690,26 +691,11 @@ class OTFloorMentionWidget extends StatelessWidget {
                     if (floor.valid)
                       TextButton(
                         onPressed: () async {
-                          // Note how this code use [cxt] for some context but [context] for others.
-                          // This is to prevent looking up deactivated context after [pop].
+                          // Pop this modal using [cxt] before locating or navigating.
                           Navigator.pop(cxt);
-                          // If this floor is directly in the hole
-                          if (inThatFloorPage) {
-                            // Scroll to the corresponding post, then highlight
-                            pagedListViewController.scheduleLoadedCallback(
-                                () async {
-                              await pagedListViewController
-                                  .scrollToItem(floor);
-                              if (floor.floor_id != null) {
-                                scope?.onHighlight(floor.floor_id!);
-                              }
-                            }, rebuild: true);
-                          } else if (scope?.onLocate != null) {
-                            // Fallback: use scope to scroll + highlight
-                            // (e.g. from inside a modal that can't find PagedListView)
+                          if (scope?.onLocate != null) {
                             await scope!.onLocate!(floor);
                           } else {
-                            // If this floor is in another hole
                             await jumpToFloorInNewPage(context, floor);
                           }
                         },
@@ -850,8 +836,17 @@ class OTFloorToolBar extends StatefulWidget {
   // The callback when modify or delete is invoked
   final Function()? onClickMore;
 
-  const OTFloorToolBar(
-      {super.key, required this.floor, required this.index, this.onClickMore});
+  /// Optional callback invoked with the server-updated [OTFloor] after a
+  /// like/dislike action succeeds so parent state stays the single source of truth.
+  final void Function(OTFloor updated)? onFloorUpdated;
+
+  const OTFloorToolBar({
+    super.key,
+    required this.floor,
+    required this.index,
+    this.onClickMore,
+    this.onFloorUpdated,
+  });
 
   @override
   OTFloorToolBarState createState() => OTFloorToolBarState();
@@ -874,26 +869,45 @@ class OTFloorToolBarState extends State<OTFloorToolBar> {
     floor = widget.floor;
   }
 
+  Future<void> _submitReaction({required bool isLike}) async {
+    HapticFeedbackUtil.light();
+    final previous = floor;
+    final nextLiked = isLike ? !(previous.liked ?? false) : false;
+    final nextDisliked = isLike ? false : !(previous.disliked ?? false);
+    final likeFlag = isLike ? (nextLiked ? 1 : 0) : (nextDisliked ? -1 : 0);
+
+    // Use an immutable copy for optimistic feedback instead of mutating [floor]
+    // in place, keeping parent PagedState clean and rollback-safe.
+    setState(() {
+      floor = previous.copyWith(liked: nextLiked, disliked: nextDisliked);
+    });
+    try {
+      final updated = await ForumRepository.getInstance()
+          .likeFloor(previous.floor_id!, likeFlag);
+      if (updated == null) return;
+      widget.onFloorUpdated?.call(updated);
+      if (mounted) {
+        setState(() {
+          floor = updated;
+        });
+      }
+    } catch (e, st) {
+      if (mounted) {
+        setState(() {
+          floor = previous;
+        });
+        Noticing.showErrorDialog(context, e, trace: st);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
         OTFloorWidgetBottomBarButton(
           text: "${floor.like}",
-          onTap: () async {
-            HapticFeedbackUtil.light();
-            try {
-              floor.liked ??= false;
-              setState(() {
-                floor.liked = !floor.liked!;
-              });
-              floor = (await ForumRepository.getInstance()
-                  .likeFloor(floor.floor_id!, (floor.liked ?? false) ? 1 : 0))!;
-              setState(() {});
-            } catch (e, st) {
-              Noticing.showErrorDialog(context, e, trace: st);
-            }
-          },
+          onTap: () => _submitReaction(isLike: true),
           icon: Icon(
             (floor.liked ?? false)
                 ? CupertinoIcons.hand_thumbsup_fill
@@ -905,20 +919,7 @@ class OTFloorToolBarState extends State<OTFloorToolBar> {
         const SizedBox(width: 5),
         OTFloorWidgetBottomBarButton(
           text: "${floor.dislike}",
-          onTap: () async {
-            HapticFeedbackUtil.light();
-            try {
-              floor.disliked ??= false;
-              setState(() {
-                floor.disliked = !floor.disliked!;
-              });
-              floor = (await ForumRepository.getInstance().likeFloor(
-                  floor.floor_id!, (floor.disliked ?? false) ? -1 : 0))!;
-              setState(() {});
-            } catch (e, st) {
-              Noticing.showErrorDialog(context, e, trace: st);
-            }
-          },
+          onTap: () => _submitReaction(isLike: false),
           icon: Icon(
             (floor.disliked ?? false)
                 ? CupertinoIcons.hand_thumbsdown_fill
@@ -974,6 +975,50 @@ class OTFloorWidgetBottomBarButton extends StatelessWidget {
       ),
     );
   }
+}
+
+enum OTMessageCategory {
+  reply,
+  mention,
+  subscription,
+  system;
+
+  static OTMessageCategory? fromCode(String? code) => switch (code) {
+    'reply' => reply,
+    'mention' => mention,
+    'favorite' => subscription,
+    'modify' ||
+    'permission' ||
+    'report' ||
+    'report_dealt' ||
+    'sensitive' ||
+    'mail' => system,
+    _ => null,
+  };
+
+  IconData icon(BuildContext context) {
+    final material = PlatformX.isMaterial(context);
+    return switch (this) {
+      reply => material ? Icons.reply : CupertinoIcons.arrowshape_turn_up_left,
+      mention => material ? Icons.format_quote : CupertinoIcons.quote_bubble,
+      subscription => material ? Icons.visibility : CupertinoIcons.eye,
+      system => material ? Icons.notifications_none : CupertinoIcons.bell,
+    };
+  }
+
+  String label(S s) => switch (this) {
+    reply => s.notification_reply_s,
+    mention => s.notification_mention_s,
+    subscription => s.notification_subscription_s,
+    system => s.notification_system_s,
+  };
+
+  String emptyLabel(S s) => switch (this) {
+    reply => s.no_reply_messages,
+    mention => s.no_mention_messages,
+    subscription => s.no_subscription_messages,
+    system => s.no_system_messages,
+  };
 }
 
 class OTMessageItem extends StatefulWidget {
@@ -1054,11 +1099,14 @@ class OTMessageItemState extends State<OTMessageItem> {
 
   @override
   Widget build(BuildContext context) {
+    final material = PlatformX.isMaterial(context);
+    final icon = message.code == 'mail'
+        ? (material ? Icons.mail_outline : CupertinoIcons.envelope)
+        : OTMessageCategory.fromCode(message.code)?.icon(context) ??
+            (material ? Icons.info_outline : CupertinoIcons.info_circle);
     return Card(
       child: ListTile(
-          leading: PlatformX.isMaterial(context)
-              ? const Icon(Icons.developer_board)
-              : const Icon(CupertinoIcons.info_circle),
+          leading: Icon(icon),
           title: Text(message.message ?? "null",
               style: (message.has_read == false)
                   ? TextStyle(color: Theme.of(context).colorScheme.primary)
@@ -1078,9 +1126,9 @@ class OTMessageItemState extends State<OTMessageItem> {
 enum OTMentionType { FLOOR, HOLE }
 
 /// Provides callbacks for scrolling to and highlighting a floor.
-/// Place this above the [PagedListView] in the widget tree.
-/// Also wrap modal content with this so nested [showFloorDetail] calls
-/// can scroll + highlight even without direct [PagedListView] access.
+/// Place this above the floor list in the widget tree and propagate it into
+/// modal sheets so nested [OTFloorMentionWidget.showFloorDetail] calls can
+/// locate and highlight floors directly.
 class FloorHighlightScope extends InheritedWidget {
   final void Function(int floorId) onHighlight;
   final Future<void> Function(OTFloor floor)? onLocate;

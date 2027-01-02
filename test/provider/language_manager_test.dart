@@ -1,7 +1,7 @@
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/provider/language_manager.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -12,7 +12,7 @@ void main() {
       expect(locale.languageCode, 'zh');
       expect(locale.scriptCode, isNull);
       expect(locale.countryCode, 'CN');
-      expect(S.delegate.supportedLocales, contains(locale));
+      expect(S.supportedLocales, contains(locale));
     });
 
     test('keeps Traditional Chinese on the traditional script locale', () {
@@ -29,7 +29,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           locale: LanguageManager.toLocale(Language.SIMPLIFIED_CHINESE),
-          supportedLocales: S.delegate.supportedLocales,
+          supportedLocales: S.supportedLocales,
           localizationsDelegates: const [S.delegate],
           home: Builder(
             builder: (context) {

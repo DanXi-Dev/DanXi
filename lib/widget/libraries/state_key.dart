@@ -15,7 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 
 /// StateKey is a ValueKey with current context of the child widget.
 /// With the help of [WithStateKey], we can easily obtain a widget instance just with the key.

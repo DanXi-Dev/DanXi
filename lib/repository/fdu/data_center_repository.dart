@@ -25,6 +25,7 @@ import 'package:dan_xi/util/type_requires.dart';
 import 'package:dio/dio.dart';
 
 class DataCenterRepository extends BaseRepositoryWithDio {
+  static final Uri _homeUrl = Uri.parse("https://my.fudan.edu.cn/");
   static const String LOGIN_URL =
       "https://uis.fudan.edu.cn/authserver/login?service=https%3A%2F%2Fmy.fudan.edu.cn%2Fsimple_list%2Fstqk";
   static const String DINING_DETAIL_URL =
@@ -90,7 +91,8 @@ class DataCenterRepository extends BaseRepositoryWithDio {
     );
     return FudanSession.request(
         options, (req) => _parseCrowdednessInfo(req.data, areaCode),
-        type: FudanLoginType.Neo2FA);
+        type: FudanLoginType.Neo2FA,
+        isFatalError: (e) => e is UnsuitableTimeException);
   }
 
   Map<String, TrafficInfo> _parseCrowdednessInfo(
@@ -156,7 +158,10 @@ class DataCenterRepository extends BaseRepositoryWithDio {
           .toList(growable: false);
 
       return scores;
-    }, type: FudanLoginType.Neo2FA);
+    },
+        manualLoginUrl: _homeUrl,
+        manualLoginMethod: "GET",
+        type: FudanLoginType.Neo2FA);
   }
 
   Future<List<CardDetailInfo>> getCardDetailInfo() {
@@ -171,7 +176,10 @@ class DataCenterRepository extends BaseRepositoryWithDio {
           .map<CardDetailInfo>(
               (e) => CardDetailInfo.fromList(List<String>.from(e)))
           .toList();
-    }, type: FudanLoginType.Neo2FA);
+    },
+        manualLoginUrl: _homeUrl,
+        manualLoginMethod: "GET",
+        type: FudanLoginType.Neo2FA);
   }
 
   Future<List<ElectricityHistoryItem>> getElectricityHistory(
@@ -191,7 +199,10 @@ class DataCenterRepository extends BaseRepositoryWithDio {
           .map<ElectricityHistoryItem>(
               (e) => ElectricityHistoryItem.fromList((e as List).map((item) => item.toString()).toList()))
           .toList();
-    }, type: FudanLoginType.Neo2FA);
+    },
+        manualLoginUrl: _homeUrl,
+        manualLoginMethod: "GET",
+        type: FudanLoginType.Neo2FA);
   }
 
   @override

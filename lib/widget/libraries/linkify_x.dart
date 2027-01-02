@@ -16,7 +16,7 @@
  */
 
 import 'package:dan_xi/common/constant.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_linkify/flutter_linkify.dart';
 
 // bugfix: flutter_linkify forwards null and overrides SelectableText's default menu.

@@ -18,7 +18,7 @@
 import 'dart:math';
 
 import 'package:dan_xi/widget/forum/tag_selector/tag.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /*
 Originally by @hemantkhorwal on Github.

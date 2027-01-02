@@ -24,8 +24,8 @@ import 'package:dan_xi/util/noticing.dart';
 import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/widget/libraries/material_banner.dart';
 import 'package:dan_xi/widget/libraries/sized_by_child_builder.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_swiper_view/flutter_swiper_view.dart';
 import 'package:provider/provider.dart';
 
@@ -33,12 +33,14 @@ class AutoBanner extends StatefulWidget {
   final Duration refreshDuration;
   final void Function(bool)? onExpand;
   final int maxDisplay;
+  final int revision;
 
   const AutoBanner(
       {super.key,
       required this.refreshDuration,
       this.onExpand,
-      this.maxDisplay = 5});
+      this.maxDisplay = 5,
+      this.revision = 0});
 
   @override
   State<AutoBanner> createState() => AutoBannerState();
@@ -61,6 +63,16 @@ class AutoBannerState extends State<AutoBanner> {
     super.initState();
     onExpand = widget.onExpand;
     _maxDisplay = widget.maxDisplay;
+  }
+
+  @override
+  void didUpdateWidget(covariant AutoBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    onExpand = widget.onExpand;
+    _maxDisplay = widget.maxDisplay;
+    if (oldWidget.revision != widget.revision) {
+      updateBannerList();
+    }
   }
 
   bool updateBannerList() {

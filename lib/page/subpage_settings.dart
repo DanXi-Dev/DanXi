@@ -24,7 +24,6 @@ import 'package:dan_xi/model/forum/user.dart';
 import 'package:dan_xi/model/person.dart';
 import 'package:dan_xi/page/home_page.dart';
 import 'package:dan_xi/page/settings/open_source_license.dart';
-import 'package:dan_xi/page/subpage_forum.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
@@ -48,14 +47,15 @@ import 'package:dan_xi/widget/libraries/image_picker_proxy.dart';
 import 'package:dan_xi/widget/libraries/material_x.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:dan_xi/widget/libraries/with_scrollbar.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_email_sender/flutter_email_sender.dart';
 import 'package:flutter_layout_grid/flutter_layout_grid.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:flutter_progress_dialog/flutter_progress_dialog.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart' as riverpod;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
@@ -343,10 +343,11 @@ class SettingsPageState extends State<SettingsPage> {
   List<Widget> _buildFoldBehaviorList(BuildContext menuContext) {
     List<Widget> list = [];
     void onTapListener(FoldBehavior value) {
-      context.read<ForumProvider>().userInfo!.config!.show_folded =
-          value.internalString();
+      final forumProvider = context.read<ForumProvider>();
+      forumProvider.userInfo!.config!.show_folded = value.internalString();
+      // Notify listeners immediately so Riverpod's forumFoldBehaviorProvider updates.
+      forumProvider.userInfo = forumProvider.userInfo;
       updateOTUserProfile(context);
-      forumPageKey.currentState?.setState(() {});
       setState(() {});
     }
 
@@ -526,7 +527,6 @@ class SettingsPageState extends State<SettingsPage> {
                                   HapticFeedbackUtil.selection();
                                   SettingsProvider.getInstance()
                                       .useAccessibilityColoring = value;
-                                  forumPageKey.currentState?.setState(() {});
                                 },
                               ),
                             ),
@@ -912,7 +912,6 @@ class SettingsPageState extends State<SettingsPage> {
                   onTap: () async {
                     HapticFeedbackUtil.light();
                     await smartNavigatorPush(context, '/bbs/tags/blocklist');
-                    forumPageKey.currentState?.setState(() {});
                   },
                 ),
                 ListTile(
@@ -935,7 +934,6 @@ class SettingsPageState extends State<SettingsPage> {
                       if (!mounted) return;
                       SettingsProvider.getInstance().backgroundImagePath =
                           imagePath;
-                      forumPageKey.currentState?.setState(() {});
                     } else {
                       if (await Noticing.showConfirmationDialog(context,
                               S.of(context).background_image_already_set,
@@ -950,7 +948,6 @@ class SettingsPageState extends State<SettingsPage> {
                         if (!mounted) return;
                         SettingsProvider.getInstance().backgroundImagePath =
                             null;
-                        forumPageKey.currentState?.setState(() {});
                       }
                     }
                   },
@@ -1052,9 +1049,11 @@ class SettingsPageState extends State<SettingsPage> {
                           context, S.of(context).login_from_forum_page,
                           title: S.of(context).login);
                     } else {
-                      await ForumRepository.getInstance().initializeRepo();
-                      onLogout();
-                      setState(() {});
+                      await riverpod.ProviderScope.containerOf(context,
+                              listen: false)
+                          .read(forumSessionProvider.notifier)
+                          .refreshSession();
+                      if (mounted) setState(() {});
                     }
                   } else {
                     HapticFeedbackUtil.medium();
@@ -1068,12 +1067,13 @@ class SettingsPageState extends State<SettingsPage> {
                     ProgressFuture progressDialog = showProgressDialog(
                         loadingText: S.of(context).logout, context: context);
                     try {
-                      await ForumRepository.getInstance().logout();
+                      await riverpod.ProviderScope.containerOf(context,
+                              listen: false)
+                          .read(forumSessionProvider.notifier)
+                          .logout();
                       while (auxiliaryNavigatorState?.canPop() == true) {
                         auxiliaryNavigatorState?.pop();
                       }
-                      forumPageKey.currentState?.listViewController
-                          .notifyUpdate();
                     } finally {
                       progressDialog.dismiss(showAnim: false);
                     }

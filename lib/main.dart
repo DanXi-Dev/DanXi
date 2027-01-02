@@ -63,15 +63,14 @@ import 'package:dan_xi/util/screen_proxy.dart';
 import 'package:dan_xi/widget/libraries/dynamic_theme.dart';
 import 'package:dan_xi/widget/libraries/error_page_widget.dart';
 import 'package:dynamic_color/dynamic_color.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_fgbg/flutter_fgbg.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_phoenix/flutter_phoenix.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart' as riverpod;
-import 'package:material_color_generator/material_color_generator.dart';
+import 'package:dan_xi/util/material_color_generator.dart';
 import 'package:provider/provider.dart';
 
 /// The main entry of the whole app.
@@ -125,7 +124,7 @@ Future<void> main() async {
   // This is the entrypoint of a simple Flutter app.
   // runApp() is a function that takes a [Widget] and makes it the root
   // of the widget tree.
-  runApp(riverpod.ProviderScope(child: const DanxiApp()));
+  runApp(const DanxiApp());
 }
 
 class TouchMouseScrollBehavior extends MaterialScrollBehavior {
@@ -295,18 +294,24 @@ class DanxiApp extends StatelessWidget {
                     // Pass the ThemeData determined by DynamicThemeController
                     theme: Theme.of(context),
                   ),
+                  builder: (context, child) {
+                    // ignore: deprecated_member_use
+                    return CupertinoUiCompatibilityBridge(
+                      delegates: const [],
+                      // ignore: deprecated_member_use
+                      child: MaterialUiCompatibilityBridge(child: child!),
+                    );
+                  },
                   // Configure i18n delegates.
-                  localizationsDelegates: const [
+                  localizationsDelegates: [
                     // [S] is a generated class that contains all the strings in the
                     // app for l10n.
                     S.delegate,
-                    GlobalMaterialLocalizations.delegate,
-                    GlobalWidgetsLocalizations.delegate,
-                    GlobalCupertinoLocalizations.delegate
+                    ...GlobalMaterialLocalizations.delegates,
                   ],
                   locale: LanguageManager.toLocale(
                       context.watch<SettingsProvider>().language),
-                  supportedLocales: S.delegate.supportedLocales,
+                  supportedLocales: S.supportedLocales,
                   onUnknownRoute: (settings) => throw AssertionError(
                       "ERROR: onUnknownRoute() has been called inside the root navigator.\nDevelopers are not supposed to push on this Navigator. There should be something wrong in the code."),
                   home: ThemedSystemOverlay(
@@ -361,13 +366,15 @@ class DanxiApp extends StatelessWidget {
     //
     // You can call FlutterApp.restartApp() to refresh the app.
     return Phoenix(
-      // Wrap the app with a global state management provider. As the name
-      // suggests, it groups multiple providers.
-      child: MultiProvider(providers: [
-        ChangeNotifierProvider.value(value: SettingsProvider.getInstance()),
-        ChangeNotifierProvider(create: (_) => NotificationProvider()),
-        ChangeNotifierProvider.value(value: fduHoleProvider)
-      ], child: mainApp),
+      child: riverpod.ProviderScope(
+        // Wrap the app with a global state management provider. As the name
+        // suggests, it groups multiple providers.
+        child: MultiProvider(providers: [
+          ChangeNotifierProvider.value(value: SettingsProvider.getInstance()),
+          ChangeNotifierProvider(create: (_) => NotificationProvider()),
+          ChangeNotifierProvider.value(value: fduHoleProvider)
+        ], child: mainApp),
+      ),
     );
   }
 }

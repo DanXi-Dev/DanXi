@@ -139,6 +139,8 @@ class SessionCookieCoordinator {
 /// This class with [TolerantCookie] can handle such cases more tolerantly.
 class TolerantCookieManager extends CookieManager {
   static final _setCookieReg = RegExp('(?<=)(,)(?=[^;]+?=)');
+  static const String extraExcludedCookies =
+      'tolerant_cookie_manager_excluded_cookies';
 
   final SessionCookieCoordinator? _sessionCookies;
 
@@ -148,11 +150,18 @@ class TolerantCookieManager extends CookieManager {
   }) : _sessionCookies = sessionCookies;
 
   @override
-  Future<String> loadCookies(RequestOptions options) {
+  Future<String> loadCookies(RequestOptions options) async {
     final coordinator = _sessionCookies;
-    return coordinator == null
+    final cookies = await (coordinator == null
         ? super.loadCookies(options)
-        : coordinator.loadCookies(options, () => super.loadCookies(options));
+        : coordinator.loadCookies(options, () => super.loadCookies(options)));
+    final excluded = options.extra[extraExcludedCookies] as Set<String>?;
+    if (cookies.isEmpty || excluded == null || excluded.isEmpty) return cookies;
+    return cookies
+        .split(';')
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty && !excluded.contains(c.split('=').first.trim()))
+        .join('; ');
   }
 
   /// Copied from [CookieManager.saveCookies].

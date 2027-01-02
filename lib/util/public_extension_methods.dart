@@ -21,7 +21,7 @@ import 'dart:math';
 import 'package:collection/collection.dart';
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/util/platform_universal.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 extension StringEx on String {
   /// Get the substring of [this] between [a] and [b].

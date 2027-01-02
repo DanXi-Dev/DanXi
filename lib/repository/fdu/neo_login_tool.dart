@@ -107,7 +107,9 @@ class FudanSession {
     // 4. Dio Logger for debugging
     client.interceptors.add(DioLogInterceptor());
     // 5. Custom redirect handling (must be last)
-    client.interceptors.add(RedirectInterceptor(() => client));
+    client.interceptors.add(
+      RedirectInterceptor(() => client, allowProtocolDowngrade: true),
+    );
     return client;
   }
 
@@ -115,9 +117,14 @@ class FudanSession {
   ///
   /// All parameters are passed to [FudanAuthenticationAPIV2.authenticate].
   static Future<void> _authenticateNeoInTransaction(PersonInfo personInfo,
-      Uri serviceUrl, String? serviceRequestMethod) async {
+      Uri serviceUrl, String? serviceRequestMethod,
+      {Set<String>? excludedCookies}) async {
     final transaction = await _sessionCookies.beginTransaction();
     final workDio = _createDio(transaction);
+    if (excludedCookies != null && excludedCookies.isNotEmpty) {
+      workDio.options.extra[TolerantCookieManager.extraExcludedCookies] =
+          excludedCookies;
+    }
     try {
       await FudanAuthenticationAPIV2.authenticate(
           workDio, personInfo, serviceUrl, serviceRequestMethod);
@@ -140,6 +147,7 @@ class FudanSession {
   /// [manualLoginMethod] - HTTP method to use for requesting [manualLoginUrl] (defaults to req.method)
   /// [type] - Authentication system to use
   /// [isFatalError] - Optional function to identify errors that shouldn't trigger login
+  /// [excludedCookies] - Optional cookie names to omit from outgoing requests and login transactions
   /// [info] - User credentials (defaults to global StateProvider.personInfo)
   ///
   /// Returns the parsed result from [validateAndParse]
@@ -150,6 +158,7 @@ class FudanSession {
       String? manualLoginMethod,
       FudanLoginType type = FudanLoginType.Neo,
       bool Function(dynamic error)? isFatalError,
+      Set<String>? excludedCookies,
       PersonInfo? info}) async {
     final personInfo = info ?? StateProvider.personInfo.value;
     if (personInfo == null) {
@@ -193,6 +202,10 @@ class FudanSession {
             // CookieManager merges headers from both the existing request and the cookie jar,
             // so reusing the same RequestOptions would accumulate stale cookies.
             final reqCopy = req.copyWith();
+            if (excludedCookies != null && excludedCookies.isNotEmpty) {
+              reqCopy.extra[TolerantCookieManager.extraExcludedCookies] =
+                  excludedCookies;
+            }
             // Work around Dio bug: FormData objects can only be used once
             if (reqCopy.data is FormData) {
               reqCopy.data = (reqCopy.data as FormData).clone();
@@ -215,7 +228,8 @@ class FudanSession {
           () async {
             try {
               await _authenticateNeoInTransaction(
-                  personInfo, effectiveServiceUrl, effectiveLoginMethod);
+                  personInfo, effectiveServiceUrl, effectiveLoginMethod,
+                  excludedCookies: excludedCookies);
             } on EnhancedAuthenticationRequiredException catch (e) {
               // Enhanced authentication (2FA) is required.
               final existing = _enhancedAuthCompleter;
@@ -424,12 +438,21 @@ class FudanAuthenticationAPIV2 {
       return await dio.getUri(targetUrl);
     } catch (_) {}
 
+    // Start the 2FA WebView from [serviceUrl] (for GET requests) so the
+    // browser initiates its own login redirect rather than reusing this Dio
+    // request's already-created `lck` URL.
+    final browserLoginUrl =
+        (serviceRequestMethod ?? "GET").toUpperCase() == "GET"
+            ? serviceUrl
+            : redirectedUrl;
+
     // If not authenticated, we need to login
-    final params = await _getAuthParams(dio, redirectedUrl, serviceUrl);
+    final params =
+        await _getAuthParams(dio, redirectedUrl, browserLoginUrl, serviceUrl);
     final publicKey = await _getPublicKey(dio);
     final loginToken = await _login(
         dio, params, publicKey, info.id!, info.password!,
-        redirectedUrl, serviceUrl.host);
+        browserLoginUrl, serviceUrl.host);
     final document = await _postToken(dio, loginToken);
     final targetUrl = _retrieveUrlWithTicket(document);
 
@@ -475,7 +498,7 @@ class FudanAuthenticationAPIV2 {
   }
 
   static Future<AuthenticationParameters> _getAuthParams(
-      Dio dio, Uri idUrl, Uri serviceUrl) async {
+      Dio dio, Uri idUrl, Uri browserLoginUrl, Uri serviceUrl) async {
     // 1. parse lck and entityId from the idUrl
     // concat fragment (#...) with a new URL to parse it as query parameters
     final Uri tmpUrlForParsing = Uri.parse("https://$idHost/${idUrl.fragment}");
@@ -495,7 +518,8 @@ class FudanAuthenticationAPIV2 {
     // Enhanced authentication (2FA) is required. The response structure
     // differs when second is true, so we must check before parsing methods.
     if (chainCodeResponse.data!["second"] == true) {
-      throw EnhancedAuthenticationRequiredException(idUrl, serviceUrl.host);
+      throw EnhancedAuthenticationRequiredException(
+          browserLoginUrl, serviceUrl.host);
     }
 
     final methods = chainCodeResponse.data!["data"] as List<dynamic>;
@@ -716,8 +740,8 @@ class CaptchaNeededException implements AuthenticationV1FailedException, Authent
 /// step manually in a WebView.
 class EnhancedAuthenticationRequiredException
     implements AuthenticationV2FailedException {
-  /// The id.fudan.edu.cn login page URL (with lck/entityId fragment) that
-  /// the browser should open so the user can complete 2FA.
+  /// The URL that the browser should open to start a fresh 2FA login flow
+  /// (typically the target service URL for GET requests).
   final Uri loginUrl;
 
   /// The host of the target service. After the user completes 2FA in the

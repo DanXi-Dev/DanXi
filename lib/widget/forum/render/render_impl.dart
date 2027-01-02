@@ -23,7 +23,7 @@ import 'package:dan_xi/util/viewport_utils.dart';
 import 'package:dan_xi/widget/forum/auto_bbs_image.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
 import 'package:dan_xi/widget/forum/render/base_render.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_highlighting/flutter_highlighting.dart';
 import 'package:flutter_highlighting/themes/atom-one-dark.dart';
 import 'package:flutter_highlighting/themes/atom-one-light.dart';
@@ -65,7 +65,7 @@ const double kFontLargerSize = 24.0;
 };*/
 
 MarkdownStyleSheet _getMarkdownStyleSheetFromPlatform(BuildContext context) =>
-    MarkdownStyleSheet.fromTheme(Theme.of(context));
+    MarkdownStyleSheet.fromMaterialUiTheme(Theme.of(context));
 
 // Override the font size and background of blockquote
 MarkdownStyleSheet _markdownStyleOverride(

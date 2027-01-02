@@ -18,8 +18,7 @@ jobs:
       - name: Prepare Dependencies
         run: |
           flutter pub get
-          flutter pub global activate intl_utils
-          flutter pub global run intl_utils:generate
+          flutter gen-l10n
 
       - name: Generate Models
         run: dart run build_runner build

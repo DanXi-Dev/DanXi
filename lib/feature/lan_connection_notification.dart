@@ -20,7 +20,7 @@ import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/util/browser_util.dart';
 import 'package:dan_xi/widget/forum/post_render.dart';
 import 'package:dan_xi/widget/forum/render/render_impl.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 
 /// A notification to warn of inability to connect to Fudan LAN.

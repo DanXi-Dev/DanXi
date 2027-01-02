@@ -98,9 +98,10 @@ nix develop github:DanXi-Dev/DanXi-nix
 
 在 Linux 上运行旦挞需要以下依赖项：
 
-- **libsecret** 和 **gnome-keyring**：用于安全存储加密配置文件所用的主密钥。
+- **libsecret** 和一个 Secret Service 实现（如 **gnome-keyring** 或 **KWallet**）：用于安全存储加密配置文件所用的主密钥。
   - libsecret：[官网](https://gnome.pages.gitlab.gnome.org/libsecret/) | [安装源](https://repology.org/project/libsecret/versions)
   - gnome-keyring：[官网](https://gitlab.gnome.org/GNOME/gnome-keyring) | [安装源](https://repology.org/project/gnome-keyring/versions)
+  - KWallet：[官网](https://invent.kde.org/frameworks/kwallet) | [安装源](https://repology.org/project/kwallet/versions)
 - **gtk3**：用于显示 GTK3 窗口。
   - [官网](https://gtk.org/) | [安装源](https://repology.org/project/gtk/versions)
 - **wpewebkit**：用于显示应用内 WebView。
@@ -122,10 +123,10 @@ LIBGL_ALWAYS_SOFTWARE=1 ./danxi
 
 ```shell
 $ flutter --version
-Flutter 3.47.2 • channel stable • https://github.com/flutter/flutter.git
-Framework • revision d3b14c8769 (2 天前) • 2026-08-26 16:07:51 -0700
-Engine • hash 1cf1c4773fb941c4c74a7f8bb144a8837596c0f4 (revision a804b26164) (47 hours ago) • 2026-08-26 18:46:13.000Z
-Tools • Dart 3.13.2 • DevTools 2.60.0
+Flutter 3.50.4 • channel stable • https://github.com/flutter/flutter.git
+Framework • revision fd84ba6db8 (2 周前) • 2026-12-18 15:50:26 -0800
+Engine • hash 6aa67838bbe1e919781ec2a6ce134be17d726f7e (revision 9cd60c2018) (17 days ago) • 2026-12-15 23:03:13.000Z
+Tools • Dart 3.14.4 • DevTools 2.61.0
 ```
 
 ## 编译说明
@@ -144,8 +145,7 @@ Tools • Dart 3.13.2 • DevTools 2.60.0
 
 ```shell
 flutter pub get
-flutter pub global activate intl_utils
-dart run intl_utils:generate
+flutter gen-l10n
 dart run build_runner build
 ```
 

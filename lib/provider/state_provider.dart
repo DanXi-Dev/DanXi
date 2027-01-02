@@ -18,7 +18,7 @@
 import 'package:dan_xi/model/person.dart';
 import 'package:dan_xi/provider/forum_provider.dart';
 import 'package:dan_xi/model/forum/division.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:provider/provider.dart';
 
 /// Manage global states of the app.
