@@ -253,7 +253,6 @@ class Constant {
     DashboardCard("empty_classroom_feature", null, null, true),
     DashboardCard("dorm_electricity_feature", null, null, true),
     DashboardCard("bus_feature", null, null, true),
-    DashboardCard("pe_feature", null, null, true),
     DashboardCard(FEATURE_NEW_CARD, null, null, true),
     DashboardCard("qr_feature", null, null, true),
   ]);
