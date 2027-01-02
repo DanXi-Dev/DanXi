@@ -122,10 +122,10 @@ See [flutter_inappwebview#460](https://github.com/pichillilorenzo/flutter_inappw
 
 ```shell
 $ flutter --version
-Flutter 3.47.2 • channel stable • https://github.com/flutter/flutter.git
-Framework • revision d3b14c8769 (2 days ago) • 2026-08-26 16:07:51 -0700
-Engine • hash 1cf1c4773fb941c4c74a7f8bb144a8837596c0f4 (revision a804b26164) (47 hours ago) • 2026-08-26 18:46:13.000Z
-Tools • Dart 3.13.2 • DevTools 2.60.0
+Flutter 3.50.4 • channel stable • https://github.com/flutter/flutter.git
+Framework • revision fd84ba6db8 (2 weeks ago) • 2026-12-18 15:50:26 -0800
+Engine • hash 6aa67838bbe1e919781ec2a6ce134be17d726f7e (revision 9cd60c2018) (17 days ago) • 2026-12-15 23:03:13.000Z
+Tools • Dart 3.14.4 • DevTools 2.61.0
 ```
 
 ## Notes on compilation
@@ -144,8 +144,7 @@ Run the command
 
 ```
 flutter pub get
-flutter pub global activate intl_utils
-dart run intl_utils:generate
+flutter gen-l10n
 dart run build_runner build
 ```
 
