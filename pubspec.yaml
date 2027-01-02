@@ -130,7 +130,7 @@ dependency_overrides:
   flutter_inappwebview_linux:
     git:
       url: https://github.com/w568w/flutter_inappwebview.git
-      ref: 19d15841917bb9777c96e9ad04041489cf5f6d72
+      ref: cf46d5a868577972d52549fdc97ff11ca4478ea9
       path: flutter_inappwebview_linux
 
 dev_dependencies:
