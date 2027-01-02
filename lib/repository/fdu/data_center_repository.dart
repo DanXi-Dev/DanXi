@@ -90,7 +90,8 @@ class DataCenterRepository extends BaseRepositoryWithDio {
     );
     return FudanSession.request(
         options, (req) => _parseCrowdednessInfo(req.data, areaCode),
-        type: FudanLoginType.Neo2FA);
+        type: FudanLoginType.Neo2FA,
+        isFatalError: (e) => e is UnsuitableTimeException);
   }
 
   Map<String, TrafficInfo> _parseCrowdednessInfo(
