@@ -21,7 +21,7 @@ import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:device_identity/device_identity.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_platform_widgets/src/platform.dart' as platform_impl;
 import 'package:open_file/open_file.dart';
 import 'package:permission_handler/permission_handler.dart';

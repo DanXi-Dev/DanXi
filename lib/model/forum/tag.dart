@@ -19,7 +19,7 @@
 
 import 'package:dan_xi/util/public_extension_methods.dart';
 import 'package:dan_xi/widget/forum/tag_selector/flutter_tagging/taggable.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:json_annotation/json_annotation.dart';
 
 part 'tag.g.dart';

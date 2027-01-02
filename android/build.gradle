@@ -16,18 +16,18 @@ subprojects {
         if (project.plugins.hasPlugin("com.android.application") ||
                 project.plugins.hasPlugin("com.android.library")) {
             project.android.compileSdkVersion = 37
-            project.android.ndkVersion = "30.0.16138531"
+            project.android.ndkVersion = "30.0.16248370"
 
-            project.java.toolchain.languageVersion = JavaLanguageVersion.of(23)
+            project.java.toolchain.languageVersion = JavaLanguageVersion.of(27)
 
-            // override Java version to 23
-            project.android.compileOptions.sourceCompatibility = JavaVersion.VERSION_23
-            project.android.compileOptions.targetCompatibility = JavaVersion.VERSION_23
+            // Target Java 25 (LTS) bytecode: AGP 9.5 bundles ASM 9.9 which does not support class file major version 71 (Java 27).
+            project.android.compileOptions.sourceCompatibility = JavaVersion.VERSION_25
+            project.android.compileOptions.targetCompatibility = JavaVersion.VERSION_25
 
-            // override Kotlin JVM target to 23 too
+            // override Kotlin JVM target to 25 too
             project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
                 kotlinOptions {
-                    jvmTarget = "23"
+                    jvmTarget = "25"
                 }
             }
 
@@ -41,11 +41,11 @@ subprojects {
     }
 }
 
-// override the kotlin language version for each dependencies to 2.4.10
+// override the kotlin language version for each dependencies to 2.5.0
 configurations.all {
     resolutionStrategy.eachDependency { details ->
         if (details.requested.group == 'org.jetbrains.kotlin' && details.requested.name == 'kotlin-gradle-plugin') {
-            details.useVersion '2.4.10'
+            details.useVersion '2.5.0'
         }
     }
 }

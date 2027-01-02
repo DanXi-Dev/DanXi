@@ -15,7 +15,7 @@
  *     along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 import 'package:dan_xi/util/master_detail_utils.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 
 /// Some useful methods to help get an accurate size whether in mobile or tablet mode.
 class ViewportUtils {

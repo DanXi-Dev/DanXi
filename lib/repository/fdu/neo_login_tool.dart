@@ -107,7 +107,9 @@ class FudanSession {
     // 4. Dio Logger for debugging
     client.interceptors.add(DioLogInterceptor());
     // 5. Custom redirect handling (must be last)
-    client.interceptors.add(RedirectInterceptor(() => client));
+    client.interceptors.add(
+      RedirectInterceptor(() => client, allowProtocolDowngrade: true),
+    );
     return client;
   }
 

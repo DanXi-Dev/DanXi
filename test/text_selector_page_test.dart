@@ -18,8 +18,7 @@
 import 'package:dan_xi/generated/l10n.dart';
 import 'package:dan_xi/page/forum/text_selector.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -60,13 +59,11 @@ void main() {
     }).join('\n\n');
 
     await tester.pumpWidget(MaterialApp(
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
+      localizationsDelegates: [
+        ...GlobalMaterialLocalizations.delegates,
         S.delegate,
       ],
-      supportedLocales: S.delegate.supportedLocales,
+      supportedLocales: S.supportedLocales,
       home: TextSelectorPage(arguments: {'text': longContent}),
     ));
 

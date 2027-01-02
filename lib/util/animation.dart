@@ -2,7 +2,7 @@
  *     Copyright (C) 2021  Odyso Project
  */
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class MySlideTransition extends AnimatedWidget {
   const MySlideTransition({

@@ -32,7 +32,7 @@ import 'package:dan_xi/page/forum/hole_editor.dart';
 import 'package:dan_xi/util/io/user_agent_interceptor.dart';
 import 'package:dan_xi/util/shared_preferences.dart';
 import 'package:dan_xi/util/platform_universal.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A class to manage [SharedPreferences] Settings
 ///

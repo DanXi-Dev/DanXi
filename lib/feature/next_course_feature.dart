@@ -26,8 +26,8 @@ import 'package:dan_xi/util/platform_universal.dart';
 import 'package:dan_xi/util/retrier.dart';
 import 'package:dan_xi/util/vague_time.dart';
 import 'package:dan_xi/widget/time_table/day_events.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Exception thrown when timetable setup is required before loading course data.
 class TimeTableSetupRequiredException implements Exception {

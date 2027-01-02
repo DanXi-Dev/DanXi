@@ -18,7 +18,7 @@
 import 'package:dan_xi/common/constant.dart';
 import 'package:dan_xi/model/forum/tag.dart';
 import 'package:dan_xi/widget/libraries/chip_widgets.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 
 /// A wrapped container for [OTTag].
 class BBSTagsContainer extends StatefulWidget {

@@ -27,6 +27,7 @@ import 'package:dan_xi/model/person.dart';
 import 'package:dan_xi/model/time_table.dart';
 import 'package:dan_xi/page/home_page.dart';
 import 'package:dan_xi/page/platform_subpage.dart';
+import 'package:dan_xi/provider/language_manager.dart';
 import 'package:dan_xi/provider/settings_provider.dart';
 import 'package:dan_xi/provider/state_provider.dart';
 import 'package:dan_xi/repository/fdu/edu_service_repository.dart';
@@ -46,8 +47,8 @@ import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/platform_context_menu.dart';
 import 'package:dan_xi/widget/time_table/day_events.dart';
 import 'package:dan_xi/widget/time_table/schedule_view.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:intl/intl.dart';
@@ -168,7 +169,7 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
   ///
   /// Note: in this method, when forceLoadFromRemote = false (i.e. called from [initState]),
   /// [context] is NOT available. DO NOT use [context] in that case.
-  /// For example, instead of using [S.of(context)], use [S.current].
+  /// For example, instead of using [S.of(context)], use [LanguageManager.currentL10n()].
   void _setContent() {
     newCourses = getCourseList();
     if (checkGroup(kCompatibleUserGroup)) {
@@ -192,13 +193,14 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
           // If throw an error, it means we don't have a valid timetable.
         } catch (_) {
           _contentFuture = LazyFuture.pack(Future<TimeTable?>.error(
-              NotLoginError(S.current.postgraduates_need_login)));
+              NotLoginError(
+                  LanguageManager.currentL10n().postgraduates_need_login)));
         }
       }
       forceLoadFromRemote = false;
     } else {
-      _contentFuture = LazyFuture.pack(
-          Future<TimeTable?>.error(NotLoginError(S.current.not_fudan_student)));
+      _contentFuture = LazyFuture.pack(Future<TimeTable?>.error(
+          NotLoginError(LanguageManager.currentL10n().not_fudan_student)));
     }
     _contentFuture?.then(
         (value) => TimeTable.mergeManuallyAddedCourses(value, newCourses));
@@ -261,7 +263,7 @@ class TimetableSubPageState extends PlatformSubpageState<TimetableSubPage> {
     }
     super.initState();
     _setContent();
-    converters = {S.current.share_as_ics: ICSConverter()};
+    converters = {LanguageManager.currentL10n().share_as_ics: ICSConverter()};
     _shareSubscription.bindOnlyInvalid(
         Constant.eventBus.on<ShareTimetableEvent>().listen((_) {
           if (_table == null) return;

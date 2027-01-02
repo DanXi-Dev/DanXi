@@ -26,8 +26,8 @@ import 'package:dan_xi/util/noticing.dart';
 import 'package:dan_xi/widget/danke/course_widgets.dart';
 import 'package:dan_xi/widget/danke/review_vote_widget.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 class CourseReviewWidget extends StatelessWidget {
   final CourseReview review;

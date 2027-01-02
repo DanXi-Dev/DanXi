@@ -3,12 +3,12 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  app_links_linux
   desktop_window
   dynamic_color
   file_selector_linux
   flutter_inappwebview_linux
   flutter_secure_storage_linux
-  gtk
   no_screenshot
   open_file_linux
   url_launcher_linux
