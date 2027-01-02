@@ -26,7 +26,6 @@ import 'package:dan_xi/feature/empty_classroom_feature.dart';
 import 'package:dan_xi/feature/fudan_library_crowdedness_feature.dart';
 import 'package:dan_xi/feature/lan_connection_notification.dart';
 import 'package:dan_xi/feature/next_course_feature.dart';
-import 'package:dan_xi/feature/pe_feature.dart';
 import 'package:dan_xi/feature/qr_feature.dart';
 import 'package:dan_xi/feature/welcome_feature.dart';
 import 'package:dan_xi/generated/l10n.dart';
@@ -59,8 +58,6 @@ class FeatureMap {
         (cxt) => S.of(cxt).fudan_library_crowdedness);
     registerFeature("next_course_feature", () => NextCourseFeature(),
         (cxt) => S.of(cxt).today_course);
-    registerFeature(
-        "pe_feature", () => PEFeature(), (cxt) => S.of(cxt).pe_exercises);
     registerFeature(
         "qr_feature", () => QRFeature(), (cxt) => S.of(cxt).fudan_qr_code);
     registerFeature("welcome_feature", () => WelcomeFeature(),

@@ -184,10 +184,19 @@ class WebVPNInterceptor extends Interceptor {
         options, validateResponse,
         manualLoginUrl: WEBVPN_LOGIN_URL,
         manualLoginMethod: "GET",
+        // FIXME: Exclude `user_xgh` (set on `.fudan.edu.cn` by workflow1):
+        // sending it to `webvpn.fudan.edu.cn` without `wengine_vpn_ticket`
+        // causes WebVPN to stall for ~60s on both proxied and login requests.
+        excludedCookies: const {'user_xgh'},
       );
       return handler.resolve(proxiedResponse, true);
     } on DioException catch (e) {
       return handler.reject(e, true);
+    } catch (e, s) {
+      return handler.reject(
+        DioException(requestOptions: options, error: e, stackTrace: s),
+        true,
+      );
     }
   }
 
