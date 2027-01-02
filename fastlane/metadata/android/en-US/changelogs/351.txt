@@ -1,0 +1,1 @@
+This release adds forum content, multi-tag, and notification filters, moves tag filtering into search, removes the discontinued PE feature, and fixes secure storage recovery, timetable overlaps/offsets, exam parsing, mobile 2FA, and off-campus WebVPN stalls. Full release notes: https://github.com/DanXi-Dev/DanXi/releases.
