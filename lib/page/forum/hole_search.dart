@@ -32,6 +32,7 @@ import 'package:dan_xi/widget/dialogs/care_dialog.dart';
 import 'package:dan_xi/widget/libraries/future_widget.dart';
 import 'package:dan_xi/widget/libraries/platform_app_bar_ex.dart';
 import 'package:dan_xi/widget/forum/forum_widgets.dart';
+import 'package:dan_xi/widget/forum/ottag_selector.dart';
 import 'package:dio/dio.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -65,9 +66,34 @@ class _OTSearchPageState extends State<OTSearchPage> {
   DateTime? startDate, endDate;
   bool enableDateRange = false;
 
+  Future<void> _openTagFilterDialog(BuildContext context) async {
+    HapticFeedbackUtil.light();
+    final List<String>? selectedTags = await showOTTagSelectionDialog(context);
+    if (!context.mounted || selectedTags == null || selectedTags.isEmpty) {
+      return;
+    }
+    smartNavigatorPush(context, '/bbs/discussions',
+        arguments: {
+          "tagFilters": selectedTags,
+          "searchDateRange":
+              enableDateRange ? (startDate, endDate) : (null, null),
+        },
+        forcePushOnMainNavigator: true);
+  }
+
   Widget _buildSearchHistory(BuildContext context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          ListTile(
+            leading: Icon(
+                PlatformX.isMaterial(context) ? Icons.tag : CupertinoIcons.tag),
+            title: Text(S.of(context).filter_by_tags),
+            trailing: Icon(PlatformX.isMaterial(context)
+                ? Icons.chevron_right
+                : CupertinoIcons.chevron_right),
+            onTap: () => _openTagFilterDialog(context),
+          ),
+          const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
             child: Row(
@@ -155,6 +181,14 @@ class _OTSearchPageState extends State<OTSearchPage> {
       appBar: PlatformAppBarX(
         title: Text(S.of(context).search),
         trailingActions: [
+          PlatformIconButton(
+            padding: EdgeInsets.zero,
+            material: (_, _) => MaterialIconButtonData(
+                tooltip: S.of(context).filter_by_tags),
+            icon: Icon(
+                PlatformX.isMaterial(context) ? Icons.tag : CupertinoIcons.tag),
+            onPressed: () => _openTagFilterDialog(context),
+          ),
           PlatformIconButton(
             padding: EdgeInsets.zero,
             icon: Icon(

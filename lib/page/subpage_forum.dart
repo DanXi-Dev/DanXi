@@ -1256,32 +1256,9 @@ Widget buildForumTopBar() => Consumer(
                     : EdgeInsets.zero,
                 child: PlatformIconButton(
                   icon: Icon(PlatformIcons(context).search),
-                  onPressed: () { 
+                  onPressed: () {
                     HapticFeedbackUtil.light();
                     smartNavigatorPush(context, '/bbs/search',
-                      forcePushOnMainNavigator: true);
-                      },
-                ),
-              ),
-              Padding(
-                padding: PlatformX.isMaterial(context)
-                    ? const EdgeInsets.all(8.0)
-                    : EdgeInsets.zero,
-                child: PlatformIconButton(
-                  icon: Icon(PlatformX.isMaterial(context)
-                      ? Icons.tag
-                      : CupertinoIcons.tag),
-                  onPressed: () async {
-                    HapticFeedbackUtil.light();
-                    final List<String>? selectedTags =
-                        await showOTTagSelectionDialog(context);
-                    if (!context.mounted ||
-                        selectedTags == null ||
-                        selectedTags.isEmpty) {
-                      return;
-                    }
-                    smartNavigatorPush(context, '/bbs/discussions',
-                        arguments: {"tagFilters": selectedTags},
                         forcePushOnMainNavigator: true);
                   },
                 ),
