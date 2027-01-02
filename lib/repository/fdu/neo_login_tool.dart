@@ -117,9 +117,14 @@ class FudanSession {
   ///
   /// All parameters are passed to [FudanAuthenticationAPIV2.authenticate].
   static Future<void> _authenticateNeoInTransaction(PersonInfo personInfo,
-      Uri serviceUrl, String? serviceRequestMethod) async {
+      Uri serviceUrl, String? serviceRequestMethod,
+      {Set<String>? excludedCookies}) async {
     final transaction = await _sessionCookies.beginTransaction();
     final workDio = _createDio(transaction);
+    if (excludedCookies != null && excludedCookies.isNotEmpty) {
+      workDio.options.extra[TolerantCookieManager.extraExcludedCookies] =
+          excludedCookies;
+    }
     try {
       await FudanAuthenticationAPIV2.authenticate(
           workDio, personInfo, serviceUrl, serviceRequestMethod);
@@ -142,6 +147,7 @@ class FudanSession {
   /// [manualLoginMethod] - HTTP method to use for requesting [manualLoginUrl] (defaults to req.method)
   /// [type] - Authentication system to use
   /// [isFatalError] - Optional function to identify errors that shouldn't trigger login
+  /// [excludedCookies] - Optional cookie names to omit from outgoing requests and login transactions
   /// [info] - User credentials (defaults to global StateProvider.personInfo)
   ///
   /// Returns the parsed result from [validateAndParse]
@@ -152,6 +158,7 @@ class FudanSession {
       String? manualLoginMethod,
       FudanLoginType type = FudanLoginType.Neo,
       bool Function(dynamic error)? isFatalError,
+      Set<String>? excludedCookies,
       PersonInfo? info}) async {
     final personInfo = info ?? StateProvider.personInfo.value;
     if (personInfo == null) {
@@ -195,6 +202,10 @@ class FudanSession {
             // CookieManager merges headers from both the existing request and the cookie jar,
             // so reusing the same RequestOptions would accumulate stale cookies.
             final reqCopy = req.copyWith();
+            if (excludedCookies != null && excludedCookies.isNotEmpty) {
+              reqCopy.extra[TolerantCookieManager.extraExcludedCookies] =
+                  excludedCookies;
+            }
             // Work around Dio bug: FormData objects can only be used once
             if (reqCopy.data is FormData) {
               reqCopy.data = (reqCopy.data as FormData).clone();
@@ -217,7 +228,8 @@ class FudanSession {
           () async {
             try {
               await _authenticateNeoInTransaction(
-                  personInfo, effectiveServiceUrl, effectiveLoginMethod);
+                  personInfo, effectiveServiceUrl, effectiveLoginMethod,
+                  excludedCookies: excludedCookies);
             } on EnhancedAuthenticationRequiredException catch (e) {
               // Enhanced authentication (2FA) is required.
               final existing = _enhancedAuthCompleter;
